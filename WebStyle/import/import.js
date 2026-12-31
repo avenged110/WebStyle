@@ -1,14 +1,18 @@
-/* WebStyle — settings import window.
- * On macOS the toolbar popover closes as soon as a file dialog opens, so (like TabBackup and Autoplay Stopper)
- * the picker lives in its own small window. Imported sites are merged into the current list; a site that's
- * already listed takes the imported settings. Stylus backups (.json) are accepted too, for migrating. */
+// import.js
+// Copyright © 2026 avenged110.
+// SPDX-License-Identifier: GPL-3.0-only
+/*
+ * WebStyle — settings import window.
+ * On macOS the toolbar popover closes as soon as a file dialog opens, so (like TabBackup) the picker lives in its
+ * own small window. Imported sites are merged into the current list; a site that's already listed takes the
+ * imported settings.
+ */
 "use strict";
 
 (() => {
   const FORMAT = globalThis.WS_FORMAT;
-  const STYLUS = globalThis.WS_STYLUS;
-  const SITES = globalThis.WS_SITES;
-  const MAX_BYTES = 4 * 1024 * 1024;
+  const S = globalThis.WS_SETTINGS;
+  const MAX_BYTES = 16 * 1024 * 1024;
   const $ = (id) => document.getElementById(id);
   const msg = $("msg");
   const choose = $("choose");
@@ -19,16 +23,16 @@
     msg.className = "msg" + (cls ? " " + cls : "");
   }
 
-  const plural = (n) => (n === 1 ? "1 site" : `${n} sites`);
+  const plural = (n) => (n === 1 ? "1 site" : `${n.toLocaleString("en-US")} sites`);
+  const currentSites = async () => S.toMap(await chrome.storage.local.get(null));
 
-  chrome.storage.local.get("sites").then(({ sites }) => {
-    const n = Array.isArray(sites) ? sites.length : 0;
+  currentSites().then(({ size: n }) => {
     $("lede").textContent =
-      "Choose a WebStyle settings file (.txt) or a Stylus backup (.json). " +
+      "Choose a WebStyle settings file (.txt). " +
       (n > 0 ? `It's merged into your current list (${plural(n)}); sites in both take the file's settings.` : "");
   });
 
-  /** Opens a picker that starts on the Desktop and only offers .txt/.json files; falls back to <input type=file>. */
+  /** Opens a picker that starts on the Desktop and only offers .txt files; falls back to <input type=file>. */
   async function pickFile() {
     if (typeof window.showOpenFilePicker === "function") {
       try {
@@ -37,14 +41,7 @@
           startIn: "desktop",
           multiple: false,
           excludeAcceptAllOption: true,
-          // One entry for both: with separate entries macOS only offers the first until you switch the
-          // format menu, so .json files showed up grayed out.
-          types: [
-            {
-              description: "WebStyle settings or Stylus backup",
-              accept: { "text/plain": [".txt"], "application/json": [".json"] },
-            },
-          ],
+          types: [{ description: "WebStyle settings", accept: { "text/plain": [".txt"] } }],
         });
         return handle ? await handle.getFile() : null;
       } catch (e) {
@@ -59,8 +56,7 @@
   }
 
   async function parse(file) {
-    const isJson = /\.json$/i.test(file.name);
-    if (!isJson && !/\.txt$/i.test(file.name)) throw new Error("Please choose a .txt or .json file.");
+    if (!/\.txt$/i.test(file.name)) throw new Error("Please choose a .txt file.");
     if (file.size === 0) throw new Error("That file is empty.");
     if (file.size > MAX_BYTES) throw new Error("That file is too large to be a settings file.");
     let text;
@@ -69,7 +65,7 @@
     } catch (e) {
       throw new Error("That file isn't readable plain text.");
     }
-    return isJson ? STYLUS.parse(text) : FORMAT.parseText(text);
+    return FORMAT.parseText(text);
   }
 
   choose.addEventListener("click", async () => {
@@ -78,21 +74,18 @@
     choose.disabled = true;
     try {
       const incoming = await parse(file);
-      const { sites } = await chrome.storage.local.get("sites");
-      const current = Array.isArray(sites) ? sites : [];
-      const known = new Set(current.map((e) => e.domain));
-      const updated = incoming.filter((e) => known.has(e.domain)).length;
-      await chrome.storage.local.set({ sites: SITES.merge(current, incoming) });
-      const added = incoming.length - updated;
-      say(
-        `Imported ${plural(incoming.length)} from “${file.name}”` +
-          (updated ? ` (${added} new, ${updated} updated).` : "."),
-        "ok"
-      );
+      const current = await currentSites();
+      const updated = [...incoming.keys()].filter((domain) => current.has(domain)).length;
+      await chrome.storage.local.set(Object.fromEntries([...incoming].map(([domain, record]) => [S.siteKey(domain), record])));
+      const added = incoming.size - updated;
+      const notice =
+        `Imported ${plural(incoming.size)} from “${file.name}”` +
+        (updated ? ` (${added.toLocaleString("en-US")} new, ${updated.toLocaleString("en-US")} updated).` : ".");
+      say(notice, "ok");
       setTimeout(() => {
-        chrome.runtime.sendMessage({ type: "show-popup" }).catch(() => {});
+        chrome.runtime.sendMessage({ type: "show-popup", notice }).catch(() => {});
         window.close();
-      }, 1600);
+      }, 1200);
     } catch (e) {
       say(e.message || String(e), "err");
       choose.disabled = false;

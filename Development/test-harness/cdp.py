@@ -74,6 +74,19 @@ class Target:
             raise RuntimeError(r["exceptionDetails"].get("exception", {}).get("description") or r["exceptionDetails"])
         return r["result"].get("value")
 
+    def click(self, x, y):
+        for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+            self.call("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y, "clickCount": 1,
+                                                   "button": "none" if kind == "mouseMoved" else "left"})
+
+    def key(self, name, vk):
+        for kind in ("keyDown", "keyUp"):
+            self.call("Input.dispatchKeyEvent", {"type": kind, "key": name, "code": name, "windowsVirtualKeyCode": vk})
+
+    def screenshot(self, path):
+        with open(path, "wb") as f:
+            f.write(base64.b64decode(self.call("Page.captureScreenshot", {"format": "png"})["data"]))
+
     def close(self):
         self.sock.close()
 
@@ -81,12 +94,14 @@ class Target:
 class Browser:
     """Launches Chromium with a throwaway profile and the extension loaded; downloads stay in the profile."""
 
-    def __init__(self, ext):
+    def __init__(self, ext, http_port=None):
+        """`http_port`: where *.test sites on the normal http port are really served."""
         # A fresh port per run, so a previous browser that's still shutting down can't answer.
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             self.port = probe.getsockname()[1]
         self.ext = ext
+        self.resolve = "MAP *.test 127.0.0.1" if http_port is None else f"MAP *.test:80 127.0.0.1:{http_port}, MAP *.test 127.0.0.1"
         self.dir = tempfile.mkdtemp(prefix="webstyle-test-")
         self.downloads = os.path.join(self.dir, "Downloads")
         os.makedirs(os.path.join(self.dir, "profile", "Default"))
@@ -98,8 +113,8 @@ class Browser:
     def start(self, *urls):
         self.proc = subprocess.Popen(
             [CHROMIUM, f"--user-data-dir={self.dir}/profile", "--no-first-run", "--no-default-browser-check",
-             "--headless=new", f"--remote-debugging-port={self.port}", f"--load-extension={self.ext}",
-             f"--disable-extensions-except={self.ext}", "--hide-crash-restore-bubble", "--host-resolver-rules=MAP *.test 127.0.0.1", *(urls or ["about:blank"])],
+             "--headless=new", "--window-size=1280,900", "--screen-info={1600x1200}", "--mute-audio", f"--remote-debugging-port={self.port}", f"--load-extension={self.ext}",
+             f"--disable-extensions-except={self.ext}", "--hide-crash-restore-bubble", f"--host-resolver-rules={self.resolve}", *(urls or ["about:blank"])],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.worker()  # wait for the extension to come up
 
@@ -124,7 +139,20 @@ class Browser:
         raise TimeoutError("DevTools target not found")
 
     def worker(self, timeout=20):
-        return self._find(lambda t: t["type"] == "service_worker" and t["url"].endswith("/background.js"), timeout)
+        """The extension's service worker, once its APIs are ready. (Chromium has built-in workers of its own.)"""
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                found = [t for t in self.targets() if t["type"] == "service_worker" and t["url"].endswith("/background.js")]
+            except OSError:
+                found = []
+            for t in found:
+                w = Target(t["webSocketDebuggerUrl"])
+                if w.eval("!!(globalThis.chrome && chrome.storage && chrome.runtime.getManifest().name === 'WebStyle')"):
+                    return w
+                w.close()
+            time.sleep(0.2)
+        raise TimeoutError("WebStyle's service worker not found")
 
     def page(self, suffix, timeout=10):
         return self._find(lambda t: t["type"] == "page" and t["url"].endswith(suffix), timeout)

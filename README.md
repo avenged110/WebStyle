@@ -1,14 +1,24 @@
 # WebStyle
 
-A crude Chromium extension for per-site font overrides to make a site's text use Helvetica and/or a "bold" weight.
+A Chromium extension for general website modifications: it stops autoplaying media, closes newsletter and coupon popups, and overrides fonts, with separate settings for each site.
 
-- Add the current tab's URL (subdomains are included), customizing all fonts at the URL to use Helvetica, a "bold" weight, or both.
-- Changes apply instantly to open tabs of customized sites.
-- Export a .txt file to your downloads folder containing your configuration.
-- Import a .txt-based backup to merge its contents with any existing entries (collisions are overwritten with the imported file's configuration).
+- **Autoplay** is blocked everywhere unless you allow it on a site. Videos and audio wait until you play them yourself, and auto-advancing carousels are paused, with their own pause button where they have one (you can start them again with it).
+- **Modal dialogs** that nobody asked for are blocked everywhere unless you allow them on a site. Newsletter signups, coupons, notification pitches and the like are closed when they open by themselves, using their own close button where possible, and pages left frozen by a popup (including one hidden by another blocker) scroll again. Popups you open yourself are left alone, and so are sign-in, payment, cart, age, cookie, region and subscription prompts. When in doubt, it does nothing.
+- **Text** is left as the site made it unless you choose Helvetica, bold, or both. Icon fonts (Material Icons/Symbols, Font Awesome, Glyphicons) are left alone so icons don't turn into words.
 
-Styles are injected before the page first paints, like Stylus. Icon fonts (Material Icons/Symbols, Font
-Awesome, Glyphicons) are left alone so icons don't turn into words.
+Autoplay and modal dialogs can also be allowed on a site just until the browser is restarted.
+
+Settings for a site include its subdomains. A subdomain can have settings of its own, which only replace the ones you change; the rest still come from the main site.
+
+## Using it
+
+- The popover lists the site you're on first (marked "This Site"), then every other site you've added, newest first. Click a site to expand it and change its settings; click it again, or press the up arrow key, to collapse it.
+- Changing a setting adds the site to the list, where it stays until you click "Remove This Site". (A site that's only allowed until restart leaves the list by itself when the browser restarts.)
+- Font changes apply instantly to open tabs. For the rest, "Refresh the Page" appears below the settings whenever the page you're on was loaded with different ones.
+- The gear button opens the settings page, with the number of sites and overrides, backups, and the version. Export saves a .txt file with all of your sites to your downloads folder. Import merges a backup into your list (sites in both take the backup's settings). The Back button or the left arrow key takes you back.
+- Right-click a video or audio player for "Play Media" / "Pause Media", even if something is covering it.
+
+Unwanted dialogs are recognized by their English wording and by the services that make them, so some will get through, especially in other languages. If something you need doesn't open on a site, set Modal Dialogs to "Allowed until restart" there and refresh the page. Carousels that a site moves with its own private code, without offering a pause button, keep moving.
 
 ## Installation
 

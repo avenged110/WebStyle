@@ -1,18 +1,18 @@
+// sites.js
+// Copyright © 2026 avenged110.
+// SPDX-License-Identifier: GPL-3.0-only
 /*
- * WebStyle — site list helpers. Loaded by the service worker (importScripts), the popover and the importer.
+ * WebStyle — domain helpers. Loaded by the service worker, the content scripts, the popover and the import window.
  *
- * Storage (chrome.storage.local):
- *   sites: [{ domain: "example.com", added: <epoch ms>, features: { bold: true, helvetica: false } }, ...]
- *
- * An entry covers its domain and every subdomain (like Stylus's domain("example.com")). When entries
- * overlap, the most specific one decides, so "mail.example.com" can override "example.com".
+ * A listed domain covers itself and every subdomain. When listed domains overlap, the closest one decides,
+ * setting by setting, so "mail.example.com" can override just one thing about "example.com".
  */
 (function (root) {
   "use strict";
 
   const SITES = {};
   const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
-  // Chromium accepts underscores in hostnames (and "Add this site" can add one), so imports must too.
+  // Chromium accepts underscores in hostnames (so a visited site can have one), so imports must too.
   const LABEL = /^(?!-)[a-z0-9_-]{1,63}(?<!-)$/;
 
   /** Lowercase, drop a trailing dot and a single leading "www." */
@@ -24,22 +24,14 @@
 
   SITES.isIp = (h) => IPV4.test(h) || h.startsWith("[");
 
-  /** True when `host` is `domain` or one of its subdomains. IP addresses only match exactly. */
-  SITES.hostMatches = function hostMatches(host, domain) {
+  /** `host` and every parent domain, closest first: a.b.com → ["a.b.com", "b.com", "com"]. IPs stand alone. */
+  SITES.chain = function chain(host) {
     const h = SITES.normalizeHost(host);
-    const d = SITES.normalizeHost(domain);
-    if (!h || !d) return false;
-    if (h === d) return true;
-    return h.endsWith("." + d) && !SITES.isIp(h);
-  };
-
-  /** The most specific entry covering `host`, or null. */
-  SITES.findEntry = function findEntry(sites, host) {
-    let best = null;
-    for (const e of sites || []) {
-      if (e && SITES.hostMatches(host, e.domain) && (!best || e.domain.length > best.domain.length)) best = e;
-    }
-    return best;
+    if (!h) return [];
+    if (SITES.isIp(h)) return [h];
+    const out = [h];
+    for (let i = h.indexOf("."); i >= 0; i = h.indexOf(".", i + 1)) out.push(h.slice(i + 1));
+    return out;
   };
 
   /** A domain name, a single-label host like "localhost", an IPv4 address, or a bracketed IPv6 address. */
@@ -57,18 +49,16 @@
     return h.split(".").every((l) => LABEL.test(l));
   };
 
-  /** Match pattern for an entry: the host plus its subdomains (exact host only for IP addresses), like hostMatches. */
-  SITES.matchPatterns = function matchPatterns(domain) {
-    return SITES.isIp(domain) ? [`*://${domain}/*`] : [`*://*.${domain}/*`];
-  };
+  /** Match pattern for a domain and its subdomains (exact host only for IP addresses). */
+  SITES.matchPattern = (domain) => (SITES.isIp(domain) ? `*://${domain}/*` : `*://*.${domain}/*`);
 
-  /** Pages where Chromium never lets extensions inject. */
+  /** Pages where Chromium never lets extensions run. */
   const RESTRICTED = [
     (u) => u.hostname === "chromewebstore.google.com",
     (u) => u.hostname === "chrome.google.com" && u.pathname.startsWith("/webstore"),
   ];
 
-  /** The URL object if WebStyle can style this tab URL, else null. */
+  /** The URL object if WebStyle can run on this tab URL, else null. */
   SITES.eligibleUrl = function eligibleUrl(rawUrl) {
     let u;
     try {
@@ -79,17 +69,6 @@
     if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.hostname) return null;
     if (RESTRICTED.some((t) => t(u))) return null;
     return u;
-  };
-
-  /** Sorted newest first, then alphabetically. */
-  SITES.sorted = (sites) =>
-    [...(sites || [])].sort((a, b) => (b.added || 0) - (a.added || 0) || a.domain.localeCompare(b.domain));
-
-  /** Merge `incoming` into `existing`: matching domains are replaced by the incoming entry. */
-  SITES.merge = function merge(existing, incoming) {
-    const map = new Map((existing || []).map((e) => [e.domain, e]));
-    for (const e of incoming) map.set(e.domain, e);
-    return [...map.values()];
   };
 
   root.WS_SITES = SITES;

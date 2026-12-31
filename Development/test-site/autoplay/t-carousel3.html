@@ -1,0 +1,54 @@
+<!doctype html>
+<!-- t-carousel3.html
+     Copyright © 2026 avenged110.
+     SPDX-License-Identifier: GPL-3.0-only -->
+<body style="margin:0">
+<style>div,x-icon,x-carousel{display:block;height:40px}i{display:inline-block}</style>
+<!-- A wordier label (like chewy.com) -->
+<div class="kib-hero-carousel"><i></i><button type=button id=wordy title="Stop Automatic Slide Show" aria-hidden=true>||</button></div>
+<!-- Two that look the same -->
+<div class="twin-carousel"><i></i><button type=button id=twin1 aria-label="Pause">||</button></div>
+<div class="twin-carousel"><i></i><button type=button id=twin2 aria-label="Pause">||</button></div>
+<!-- The site starts it again by itself later -->
+<div class="stubborn-slider"><i></i><button type=button id=again aria-label="Pause">||</button></div>
+<!-- A web component as the button, whose script arrives late and changes the element's look (like toyota.com) -->
+<div class="marquee-container"><i></i><x-icon id=icon aria-label="Pause carousel" aria-pressed="false"></x-icon></div>
+<!-- Listening late, while the page changes the button for reasons of its own -->
+<div class="hydrating-carousel"><i></i><button type=button id=hydrating aria-label="Pause">||</button></div>
+<!-- Pressed before its timer exists: the button says "Play", and then it starts anyway (like toyota.com) -->
+<div class="premature-carousel"><i></i><button type=button id=premature aria-label="Pause">||</button></div>
+<!-- A toggle that works but never shows it: exactly one press -->
+<div class="silent-carousel"><i></i><button type=button id=silent aria-label="Pause">||</button></div>
+<!-- A carousel component with an autoplay attribute, and components it must not touch (like microsoft.com) -->
+<x-carousel id=comp autoplay autoplay-interval=7000></x-carousel><x-player id=player autoplay></x-player><x-carousel id=off autoplay=false></x-carousel>
+<!-- Paused, then scrolled by hand -->
+<div class="scrolling-carousel" style="overflow-x:scroll;width:300px" id=strip><i style="width:1500px"></i><button type=button id=scrolled aria-label="Pause" style="position:sticky;left:0">||</button></div>
+<!-- Not carousel controls -->
+<div class="promo-carousel"><section id=notone aria-label="Stop motion workshop">Stop motion</section></div>
+<script>
+const playing = {}, clicks = {};
+/** A carousel that moves every 900 ms while playing; `show`: how its button shows the state. */
+function carousel(b, show, listenAfter = 0) {
+  playing[b.id] = true; clicks[b.id] = 0;
+  const slide = b.parentElement.querySelector('i');
+  setInterval(() => { if (playing[b.id]) slide.style.transform = `translateX(${Math.random() * 90}px)`; }, 900);
+  b.set = (on) => { playing[b.id] = on; show(on); };
+  setTimeout(() => b.addEventListener('click', () => { clicks[b.id]++; b.set(!playing[b.id]); }), listenAfter);
+}
+const label = (b) => (on) => b.setAttribute('aria-label', on ? 'Pause' : 'Play');
+carousel(wordy, (on) => (wordy.title = (on ? 'Stop' : 'Resume') + ' Automatic Slide Show'));
+carousel(twin1, label(twin1)); carousel(twin2, label(twin2));
+carousel(again, label(again)); setTimeout(() => again.set(true), 3500);
+carousel(hydrating, label(hydrating), 1500); setTimeout(() => hydrating.classList.add('ready'), 700);
+carousel(silent, () => {});
+carousel(scrolled, label(scrolled));
+clicks.premature = 0; playing.premature = false;
+premature.onclick = () => { clicks.premature++; const on = premature.getAttribute('aria-label') === 'Play'; premature.setAttribute('aria-label', on ? 'Pause' : 'Play'); playing.premature = on; };
+setTimeout(() => { playing.premature = true; setInterval(() => { if (playing.premature) premature.previousElementSibling.style.transform = `translateX(${Math.random() * 90}px)`; }, 900); }, 2500);
+notone.onclick = () => (clicks.notone = 1);
+setTimeout(() => {
+  customElements.define('x-icon', class extends HTMLElement { connectedCallback() { this.classList.add('hydrated'); } });
+  carousel(icon, (on) => { icon.setAttribute('aria-label', (on ? 'Pause' : 'Play') + ' carousel'); icon.setAttribute('aria-pressed', !on); });
+}, 1300);
+window.check = () => ({ playing, clicks, comp: comp.hasAttribute('autoplay'), player: player.hasAttribute('autoplay'), off: off.getAttribute('autoplay') });
+</script></body>

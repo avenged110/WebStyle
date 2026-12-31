@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-"""WebStyle end-to-end tests (stdlib only; drives /Applications/Chromium.app headless over DevTools).
+# run_tests.py
+# Copyright © 2026 avenged110.
+# SPDX-License-Identifier: GPL-3.0-only
+"""WebStyle end-to-end tests: settings, text styles, popover, backup and restore
+(stdlib only; drives /Applications/Chromium.app headless over DevTools).
 
-Usage: python3 run_tests.py <extension dir> <test-site dir> [<Stylus Backup.json>]
+Usage: python3 run_tests.py <extension dir> <test-site dir>
 """
 import functools
 import http.server
@@ -14,16 +18,14 @@ import time
 from cdp import Browser
 
 EXT, SITE = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
-STYLUS = sys.argv[3] if len(sys.argv) > 3 else None
+
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
 
-handler = functools.partial(Quiet, directory=SITE)
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-PORT = server.server_address[1]
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=SITE))
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 passed = failed = 0
@@ -31,12 +33,8 @@ passed = failed = 0
 
 def check(name, cond, detail=""):
     global passed, failed
-    if cond:
-        passed += 1
-        print(f"  ok   {name}")
-    else:
-        failed += 1
-        print(f"  FAIL {name} {detail}")
+    passed, failed = passed + bool(cond), failed + (not cond)
+    print(f"  ok   {name}" if cond else f"  FAIL {name}   {detail}", flush=True)
 
 
 def wait(fn, timeout=5):
@@ -48,22 +46,37 @@ def wait(fn, timeout=5):
         time.sleep(0.1)
 
 
-b = Browser(EXT)
+b = Browser(EXT, server.server_address[1])
 w = b.worker()
+T0 = 1700000000000
 
 
-def set_sites(sites):
-    w.eval(f"chrome.storage.local.set({{sites: {json.dumps(sites)}}})")
+def clear():
+    w.eval("""chrome.storage.local.get(null).then(o => chrome.storage.local.remove(Object.keys(o).filter(k => k.startsWith('site:'))))
+      .then(() => chrome.storage.session.clear())""")
+    time.sleep(0.6)
+
+
+def put(sites=None, temps=None):
+    """Replaces every record: {domain: {setting: value}}."""
+    clear()
+    full = lambda prefix, d: {prefix + k: {"added": T0, "changed": T0, **v} for k, v in (d or {}).items()}
+    w.eval(f"chrome.storage.local.set({json.dumps(full('site:', sites))}).then(() => chrome.storage.session.set({json.dumps(full('temp:', temps))}))")
     time.sleep(0.8)  # let the worker re-register and update open tabs
 
 
-def site(domain, bold=False, helvetica=False, added=1700000000000):
-    return {"domain": domain, "added": added, "features": {"bold": bold, "helvetica": helvetica}}
+def saved(area="local"):
+    prefix = "site:" if area == "local" else "temp:"
+    return w.eval(f"chrome.storage.{area}.get(null).then(o => Object.fromEntries(Object.entries(o).filter(([k]) => k.startsWith('{prefix}')).map(([k, v]) => [k.slice(5), v])))")
 
 
-def open_tab(url):
-    w.eval(f"chrome.tabs.create({{url: {json.dumps(url)}}}).then(() => 0)")
-    p = b.page(url.split("//", 1)[1].split("/", 1)[1] and url or url)
+def settings_of(record):
+    return {k: v for k, v in (record or {}).items() if k not in ("added", "changed")}
+
+
+def open_tab(host, path="/index.html"):
+    w.eval(f"chrome.tabs.create({{url: 'http://{host}{path}'}}).then(() => 0)")
+    p = b.page(f"//{host}{path}")
     wait(lambda: p.eval("document.readyState") == "complete")
     time.sleep(0.3)
     return p
@@ -71,217 +84,404 @@ def open_tab(url):
 
 STYLE_JS = """(() => {
   const s = (el) => { const c = getComputedStyle(el); return [c.fontFamily, c.fontWeight]; };
-  const f = document.getElementById('same');
   return { p: s(document.getElementById('p')), icon: s(document.getElementById('icon')),
-           srcdoc: s(f.contentDocument.getElementById('p')),
+           srcdoc: s(document.getElementById('same').contentDocument.getElementById('p')),
            off: document.documentElement.getAttribute('data-webstyle-off') };
 })()"""
+styles = lambda p: p.eval(STYLE_JS)
+regs = lambda: w.eval("chrome.scripting.getRegisteredContentScripts().then(r => r.map(x => [x.id, x.matches, x.excludeMatches || []]).sort())")
+HELV, GEORGIA = "Helvetica, sans-serif", "Georgia, serif"
 
 
-def styles(p):
-    return p.eval(STYLE_JS)
+def reload(p):
+    p.eval("location.reload()")
+    time.sleep(1)
 
 
-def xo_frame_style():
-    t = b._find(lambda t: t["type"] == "iframe" and "other.test" in t["url"], 5)
-    v = t.eval("(() => { const c = getComputedStyle(document.getElementById('p')); return [c.fontFamily, c.fontWeight]; })()")
-    t.close()
-    return v
-
-
-HELV = "Helvetica, sans-serif"
-GEORGIA = "Georgia, serif"
-
-try:
-    # ------------------------------------------------------------------ format / parser unit tests
-    print("Format")
-    r = w.eval("""(() => {
-      const s = [{domain:'ebay.com',added:Date.now()-1000,features:{bold:true,helvetica:true}},
-                 {domain:'imdb.com',added:Date.now(),features:{bold:false,helvetica:true}},
-                 {domain:'x.org',added:Date.now()-5000,features:{bold:false,helvetica:false}}];
-      const t = WS_FORMAT.buildText(s);
-      const back = WS_FORMAT.parseText(t);
-      const errs = [];
-      for (const bad of ['hello', t.replace('WebStyle Settings','X'), t.replace('imdb.com','imdb..com'),
-                         t.replace('helvetica    added','comic    added'), t.replace(/added \\d{4}-\\d\\d-\\d\\d/, 'added 2026-02-31')]) {
-        try { WS_FORMAT.parseText(bad); errs.push(null) } catch (e) { errs.push(e.message) }
-      }
-      const round = s.every(e => { const o = back.find(x => x.domain === e.domain);
-        return o && Math.floor(o.added/1000) === Math.floor(e.added/1000) && JSON.stringify(o.features) === JSON.stringify(e.features); });
-      return {t, round, n: back.length, errs};
-    })()""")
-    print("    " + r["t"].replace("\n", "\n    "))
-    check("export round-trips sites, dates and features", r["round"] and r["n"] == 3)
-    check("malformed files are rejected with messages", all(r["errs"]), r["errs"])
-
-    r = w.eval("""(() => { const t = WS_FORMAT.buildText([{domain:'my_site.example.com',added:1,features:{bold:true,helvetica:false}}]);
-      try { return WS_FORMAT.parseText(t)[0].domain } catch (e) { return e.message } })()""")
-    check("hostnames with underscores survive export/import", r == "my_site.example.com", r)
-
-    if STYLUS:
-        text = open(STYLUS, encoding="utf-8").read()
-        w.eval("chrome.tabs.create({url: chrome.runtime.getURL('import/import.html')}).then(() => 0)")
-        ip = b.page("/import/import.html")
-        wait(lambda: ip.eval("typeof WS_STYLUS !== 'undefined'"))
-        sty = ip.eval(f"WS_STYLUS.parse({json.dumps(text)})")
-        ip.eval("window.close()")
-        on = lambda f: sorted(e["domain"] for e in sty if e["features"][f])
-        print("    stylus helvetica:", on("helvetica"))
-        print("    stylus bold:     ", on("bold"))
-        check("Stylus backup: 9 Helvetica sites", len(on("helvetica")) == 9)
-        check("Stylus backup: bold on imdb/bestbuy/ebay/youtube", on("bold") == ["bestbuy.com", "ebay.com", "imdb.com", "youtube.com"])
-
-    # ------------------------------------------------------------------ styling
-    print("Styling")
-    A = f"http://site-a.test:{PORT}/index.html"
-    p = open_tab(A)
-    s = styles(p)
-    check("unlisted site is untouched", s["p"] == [GEORGIA, "300"], s)
-
-    set_sites([site("site-a.test", helvetica=True)])
-    s = styles(p)
-    check("live: Helvetica applied without reload", s["p"] == [HELV, "300"], s)
-    check("live: srcdoc frame styled", s["srcdoc"][0] == HELV, s)
-    check("icon fonts are left alone", "Material Icons" in s["icon"][0], s)
-    check("cross-origin frame on an unlisted site untouched", xo_frame_style()[0] == GEORGIA)
-
-    p.eval("location.reload()"); time.sleep(1)
-    s = styles(p)
-    check("after reload: registered stylesheet applies", s["p"] == [HELV, "300"] and s["off"] is None, s)
-    regs = w.eval("chrome.scripting.getRegisteredContentScripts().then(r => r.map(x => x.id))")
-    check("one registration per enabled feature", regs == ["ws-helvetica:site-a.test"], regs)
-
-    set_sites([site("site-a.test", bold=True, helvetica=True)])
-    check("live: bold switched on", styles(p)["p"] == [HELV, "700"])
-    set_sites([site("site-a.test", bold=True, helvetica=False)])
-    s = styles(p)
-    check("live: Helvetica switched off (bold stays)", s["p"] == [GEORGIA, "700"], s)
-    p.eval("location.reload()"); time.sleep(1)
-    check("after reload: only bold", styles(p)["p"] == [GEORGIA, "700"])
-
-    # Re-syncing an unchanged list must not touch any registration.
-    calls = w.eval("""(async () => { const n = {u:0, r:0, x:0}; const S = chrome.scripting;
-      const o = [S.updateContentScripts, S.registerContentScripts, S.unregisterContentScripts];
-      S.updateContentScripts = (...a) => (n.u++, o[0].apply(S, a)); S.registerContentScripts = (...a) => (n.r++, o[1].apply(S, a));
-      S.unregisterContentScripts = (...a) => (n.x++, o[2].apply(S, a));
-      await syncRegistrations((await chrome.storage.local.get('sites')).sites);
-      [S.updateContentScripts, S.registerContentScripts, S.unregisterContentScripts] = o; return n; })()""")
-    check("unchanged list: no registration churn", calls == {"u": 0, "r": 0, "x": 0}, calls)
-
-    # A corrupt entry (invalid match pattern) must not take the valid sites down with it.
-    set_sites([site("*", bold=True), site("site-a.test", bold=True, helvetica=True)])
-    regs = sorted(w.eval("chrome.scripting.getRegisteredContentScripts().then(r => r.map(x => x.id))"))
-    check("one invalid entry doesn't block the others", regs == ["ws-bold:site-a.test", "ws-helvetica:site-a.test"], regs)
-
-    # most specific entry wins
-    set_sites([site("site-a.test", bold=True, helvetica=True), site("sub.site-a.test", helvetica=True),
-               site("deep.sub.site-a.test", bold=True)])
-    sub = open_tab(f"http://sub.site-a.test:{PORT}/index.html")
-    deep = open_tab(f"http://deep.sub.site-a.test:{PORT}/index.html")
-    www = open_tab(f"http://www.site-a.test:{PORT}/index.html")
-    check("subdomain entry overrides parent (registered)", styles(sub)["p"] == [HELV, "300"], styles(sub))
-    check("deeper entry overrides again", styles(deep)["p"] == [GEORGIA, "700"], styles(deep))
-    check("www. and parent still get both", styles(www)["p"] == [HELV, "700"] and styles(p)["p"] == [HELV, "700"])
-
-    set_sites([site("site-a.test", bold=True, helvetica=True), site("other.test", helvetica=True)])
-    check("live: removed subdomain entry falls back to parent", styles(sub)["p"] == [HELV, "700"], styles(sub))
-    check("live: listed site embedded in a listed page is updated", xo_frame_style() == [HELV, "300"], xo_frame_style())
-    unl = open_tab(f"http://unlisted.test:{PORT}/index.html")
-    unl_id = w.eval("chrome.tabs.query({url: '*://unlisted.test/*'}).then(([t]) => t.id)")
-    touched = w.eval("""(async () => { const S = chrome.scripting, o = S.executeScript, ids = [];
-      S.executeScript = (a) => (ids.push(a.target.tabId), o.call(S, a));
-      await chrome.storage.local.set({sites: (await chrome.storage.local.get('sites')).sites.map(e => ({...e, added: e.added + 1}))});
-      await new Promise(r => setTimeout(r, 800)); S.executeScript = o; return ids; })()""")
-    check("live updates skip tabs on unlisted sites", unl_id not in touched and len(touched) > 0, touched)
-    unl.eval("window.close()")
-
-    set_sites([])
-    check("live: removing the site restores the page", styles(p)["p"] == [GEORGIA, "300"], styles(p))
-    p.eval("location.reload()"); time.sleep(1)
-    check("after reload: unstyled, nothing registered",
-          styles(p)["p"] == [GEORGIA, "300"] and w.eval("chrome.scripting.getRegisteredContentScripts().then(r => r.length)") == 0)
-    for t in (sub, deep, www):
-        t.eval("window.close()")
-
-    # ------------------------------------------------------------------ popover
-    print("Popover")
-    w.eval("chrome.tabs.query({url: '*://site-a.test/*'}).then(([t]) => chrome.tabs.update(t.id, {active: true}).then(() => chrome.windows.update(t.windowId, {focused: true})))")
+# ------------------------------------------------------------------ popover helpers
+def popover(host):
+    w.eval(f"chrome.tabs.query({{url: '*://{host}/*'}}).then(([t]) => chrome.tabs.update(t.id, {{active: true}}).then(() => chrome.windows.update(t.windowId, {{focused: true}})))")
     w.eval("chrome.action.openPopup().then(() => 0)")
     pop = b.page("/popup/popup.html")
-    wait(lambda: pop.eval("document.getElementById('btn-add-sub').textContent.trim().length > 0"))
-    st = lambda: pop.eval("""({add: document.getElementById('btn-add').disabled, label: document.getElementById('btn-add-label').textContent,
-      sub: document.getElementById('btn-add-sub').textContent, exp: document.getElementById('btn-export').disabled,
-      imp: document.getElementById('btn-import').disabled, empty: !document.getElementById('empty').hidden,
-      rows: [...document.querySelectorAll('#list li')].map(li => { const p = li.querySelector('select.picker');
-        return [li.dataset.domain, p.selectedOptions[0].text, [...p.options].map(o => o.text + (o.disabled ? '(off)' : '')).join(',')]; }),
-      count: document.getElementById('count').textContent, refresh: !document.getElementById('refresh-bar').hidden})""")
-    s0 = st()
-    check("empty: Add enabled for this site, Export disabled, Import enabled",
-          not s0["add"] and s0["sub"] == "site-a.test" and s0["exp"] and not s0["imp"] and s0["empty"], s0)
-    pop.eval("document.getElementById('btn-add').click()"); time.sleep(0.8)
-    s1 = st()
-    check("added: row with picker set to Helvetica", s1["rows"] == [["site-a.test", "Helvetica", "Both,Helvetica,Bold"]], s1)
-    check("added: Add disabled, Export enabled", s1["add"] and not s1["exp"] and s1["label"] == "This site is in the list", s1)
-    check("added: page styled live", styles(p)["p"] == [HELV, "300"])
-    check("no refresh needed", not s1["refresh"])
-    def choose(label):
-        pop.eval(f"""(() => {{ const p = document.querySelector('#list li select.picker');
-          p.value = [...p.options].find(o => o.text === {json.dumps(label)}).value; p.dispatchEvent(new Event('change')); }})()""")
-        time.sleep(0.8)
-    choose("Both")
-    check("picker: Both saves and applies", w.eval("chrome.storage.local.get('sites').then(s => s.sites[0].features)") == {"bold": True, "helvetica": True} and styles(p)["p"] == [HELV, "700"])
-    choose("Bold")
-    check("picker: Bold alone", styles(p)["p"] == [GEORGIA, "700"] and st()["rows"][0][1] == "Bold")
+    wait(lambda: pop.eval("!!document.querySelector('.card')"))
+    time.sleep(0.5)
+    return pop
 
-    pop.eval("document.getElementById('btn-export').click()")
-    glyph = lambda: pop.eval("""(() => { const b = document.getElementById('btn-export');
-      return [b.classList.contains('done'), getComputedStyle(b.querySelector('.done-glyph')).display, getComputedStyle(b.querySelector('.glyph')).display]; })()""")
-    done = wait(lambda: glyph()[0])
-    files = os.listdir(b.downloads)
-    check("export writes a .txt to Downloads", len(files) == 1 and files[0].startswith("WebStyle Settings "), files)
-    check("export: green check replaces the glyph", glyph() == [True, "block", "none"], glyph())
-    check("export: no hint text on success", pop.eval("document.getElementById('hint').textContent") == "")
-    time.sleep(5.2)
-    check("export: glyph restored after 5 seconds", glyph() == [False, "none", "block"], glyph())
-    exported = open(os.path.join(b.downloads, files[0]), encoding="utf-8").read() if files else ""
-    check("exported file content", "site-a.test    bold    added" in exported, exported)
 
-    pop.eval("document.querySelector('#list li .remove').click()"); time.sleep(0.8)
-    s2 = st()
-    check("removed: empty list, Add enabled again, Export disabled", s2["empty"] and not s2["add"] and s2["exp"] and s2["rows"] == [], s2)
-    check("removed: page restored live", styles(p)["p"] == [GEORGIA, "300"])
-    set_sites([site("site-a.test")]); time.sleep(0.3)
-    check("picker: a site with nothing on shows a disabled None", st()["rows"] == [["site-a.test", "None", "None(off),Both,Helvetica,Bold"]], st()["rows"])
+def shut(pop):
+    pop.eval("window.close(), 0")
     pop.close()
+    time.sleep(0.4)
 
-    # ------------------------------------------------------------------ import (merge)
-    print("Import")
-    set_sites([site("keep.test", bold=True), site("site-a.test", bold=True, helvetica=True)])
+
+def cards(pop):
+    """[domain, subtitle, has the "This Site" badge], top to bottom."""
+    return pop.eval("[...document.querySelectorAll('.card')].map(c => [c.querySelector('.domain').textContent, c.querySelector('.summary').textContent, !!c.querySelector('.badge')])")
+
+
+def subtitles(pop):
+    return {d: s for d, s, _ in cards(pop)}
+
+
+def details(pop, domain):
+    """What an expanded card shows, or None for a collapsed one."""
+    return pop.eval("""((domain) => { const c = document.querySelector(`[data-domain="${domain}"]`), d = c && c.querySelector('.details');
+      if (!d || !c.classList.contains('open')) return null;
+      const v = (id) => d.querySelector(`[data-setting=${id}]`).value, r = d.querySelector('.btn-refresh');
+      return { added: d.querySelector('.added').textContent, updated: d.querySelector('.updated').textContent, autoplay: v('autoplay'), popups: v('popups'), text: v('text'),
+        refresh: r && !r.classList.contains('off'), room: !!r, remove: !d.querySelector('.btn-remove').disabled, subtitle: c.querySelector('.summary').textContent }; })(%s)""" % json.dumps(domain))
+
+
+def click(pop, selector):
+    x, y = pop.eval(f"(() => {{ const r = document.querySelector({json.dumps(selector)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }})()")
+    pop.click(x, y)
+    time.sleep(0.35)
+
+
+def card(domain, inside=".row"):
+    return f'[data-domain="{domain}"] {inside}'
+
+
+def toggle(pop, domain):
+    click(pop, card(domain))
+
+
+def choose(pop, domain, setting, value):
+    pop.eval(f"(() => {{ const s = document.querySelector({json.dumps(card(domain, f'[data-setting={setting}]'))}); s.value = {json.dumps(value)}; s.dispatchEvent(new Event('change')); }})()")
+    time.sleep(0.9)
+
+
+NORMAL = "Blocking autoplay and modal dialogs"
+
+
+try:
+    # ------------------------------------------------------------------ format
+    print("Backup format")
+    r = w.eval("""(() => {
+      const now = Date.now(), day = 86400000;
+      const s = new Map([['ebay.com', {added: now - day, changed: now, text: 'both'}], ['chewy.com', {added: now, changed: now, autoplay: 'allow', text: 'helvetica'}],
+        ['shop.chewy.com', {added: now, changed: now, autoplay: 'block', text: 'original'}], ['my_site.example.com', {added: now, changed: now, popups: 'allow'}], ['plain.org', {added: now, changed: now}]]);
+      const t = WS_FORMAT.buildText(s), back = WS_FORMAT.parseText(t), errs = [];
+      for (const bad of ['hello', t.replace('WebStyle Settings', 'X'), t.replace('ebay.com', 'ebay..com'), t.replace('helvetica bold', 'comic sans'),
+                         t.replace(/added \\d{4}-\\d\\d-\\d\\d/, 'added 2026-02-31')]) {
+        try { WS_FORMAT.parseText(bad); errs.push(null); } catch (e) { errs.push(e.message); }
+      }
+      const sec = (r) => JSON.stringify({...r, added: Math.floor(r.added / 1000), changed: Math.floor(r.changed / 1000)}, Object.keys(r).sort());
+      return {t, same: back.size === s.size && [...s].every(([d, r]) => back.has(d) && sec(back.get(d)) === sec(r)), errs};
+    })()""")
+    print("    " + r["t"].strip().replace("\n", "\n    "))
+    check("everything survives a round trip", r["same"])
+    check("malformed files are rejected with messages", all(r["errs"]), r["errs"])
+    r = w.eval("""[...WS_FORMAT.parseText('WEBSTYLE1-3f8a61c2d95e07b4\\n\\nWebStyle Settings\\nExported x\\n––––––––––––––––––––\\n' +
+      'ebay.com       bold helvetica    added 2026-11-09 at 14.03.11\\nsub.ebay.com   none              added 2026-10-02 at 09.15.00\\nlone.org       none\\n')].map(([d, r]) => [d, r.text])""")
+    check("backups from 1.0 can be read", r == [["ebay.com", "both"], ["sub.ebay.com", "original"], ["lone.org", "original"]], r)
+
+    # ------------------------------------------------------------------ upgrade
+    print("Upgrade from 1.0")
+    w.eval(f"""chrome.storage.local.set({{sites: [{{domain: 'ebay.com', added: {T0}, features: {{bold: true, helvetica: true}}}}, {{domain: 'x.ebay.com', added: {T0}, features: {{bold: false, helvetica: false}}}},
+      {{domain: 'imdb.com', added: {T0}, features: {{bold: false, helvetica: true}}}}, {{domain: 'off.org', added: {T0}, features: {{}}}}]}}).then(initStorage)""")
+    s = saved()
+    check("the old list becomes per-site records", {d: r["text"] for d, r in s.items()} == {"ebay.com": "both", "x.ebay.com": "original", "imdb.com": "helvetica", "off.org": "original"} and s["ebay.com"]["added"] == T0, s)
+    check("the old list is gone", w.eval("chrome.storage.local.get('sites').then(o => 'sites' in o)") is False)
+
+    # ------------------------------------------------------------------ text styles
+    print("Text styles")
+    clear()
+    p = open_tab("site-a.test")
+    check("unlisted site is untouched", styles(p)["p"] == [GEORGIA, "300"])
+    put({"site-a.test": {"text": "helvetica"}})
+    s = styles(p)
+    check("Helvetica applied without a reload, same-site frames included", s["p"] == [HELV, "300"] and s["srcdoc"][0] == HELV, s)
+    check("icon fonts are left alone", "Material Icons" in s["icon"][0], s)
+    reload(p)
+    s = styles(p)
+    check("applied from the start after a reload", s["p"] == [HELV, "300"] and s["off"] is None, s)
+    put({"site-a.test": {"text": "bold"}})
+    check("switched to bold live", styles(p)["p"] == [GEORGIA, "700"], styles(p))
+    reload(p)
+    check("still only bold after a reload", styles(p)["p"] == [GEORGIA, "700"])
+
+    put({"site-a.test": {"text": "both"}, "sub.site-a.test": {"text": "helvetica"}, "deep.sub.site-a.test": {"text": "both"}, "auto.site-a.test": {"autoplay": "allow"}})
+    check("one registration per style and level", [[i, m, x] for i, m, x in regs()] == [
+        ["ws-bold-0", ["*://*.site-a.test/*"], ["*://*.sub.site-a.test/*"]], ["ws-bold-1", ["*://*.deep.sub.site-a.test/*"], []],
+        ["ws-helvetica-0", ["*://*.site-a.test/*"], []]], regs())
+    sub, deep, auto, www = (open_tab(h + "site-a.test") for h in ("sub.", "deep.sub.", "auto.", "www."))
+    check("a subdomain overrides its parent", styles(sub)["p"] == [HELV, "300"], styles(sub))
+    check("a deeper one overrides again", styles(deep)["p"] == [HELV, "700"], styles(deep))
+    check("a subdomain that only allows autoplay keeps the parent's text", styles(auto)["p"] == [HELV, "700"], styles(auto))
+    check("www. counts as the site itself", styles(www)["p"] == [HELV, "700"])
+    w.eval("chrome.storage.local.remove('site:sub.site-a.test')")
+    time.sleep(0.8)
+    check("removing the subdomain falls back to the parent, live", styles(sub)["p"] == [HELV, "700"], styles(sub))
+    for t in (sub, deep, auto, www):
+        t.eval("window.close(), 0")
+
+    r = w.eval("""(async () => { const n = [], S0 = chrome.scripting, o = {};
+      for (const k of ['updateContentScripts', 'registerContentScripts', 'unregisterContentScripts']) { o[k] = S0[k]; S0[k] = (...a) => (n.push(k), o[k].apply(S0, a)); }
+      await syncStyles(await getSites()); Object.assign(S0, o); return n; })()""")
+    check("an unchanged list touches no registration", r == [], r)
+    w.eval("chrome.storage.local.set({'site:*': {added: 1, changed: 1, text: 'both'}, 'site:zzz.test': {added: 1, changed: 1, text: 'both'}})")
+    time.sleep(1)
+    r = {i: m for i, m, _ in regs()}
+    check("one unusable entry doesn't break the others", "*://*.zzz.test/*" in r.get("ws-bold-0", []) and "*://*.site-a.test/*" in r.get("ws-bold-0", []), r)
+
+    clear()
+    check("removing the site restores the page", styles(p)["p"] == [GEORGIA, "300"], styles(p))
+    check("nothing left registered", regs() == [], regs())
+
+    # ------------------------------------------------------------------ popover: the list
+    print("Popover: the list")
+    pop = popover("site-a.test")
+    check("nothing added yet: the current site's card, and a message", cards(pop) == [["site-a.test", NORMAL, True]] and pop.eval("!document.getElementById('empty').hidden"), cards(pop))
+    shut(pop)
+    put({"site-a.test": {"text": "both"}, "ebay.test": {"autoplay": "allow", "text": "helvetica"}, "apple.test": {"autoplay": "allow", "popups": "allow"}, "x.apple.test": {"autoplay": "block"}, "plain.test": {}},
+        {"youtube.test": {"autoplay": True}})
+    reload(p)  # so the page was loaded with these settings
+    pop = popover("site-a.test")
+    m = cards(pop)
+    check("the current site's card comes first, and is the only one marked", m[0] == ["site-a.test", "Helvetica + Bold", True] and [d for d, _, badge in m if badge] == ["site-a.test"], m)
+    check("each card sums up its site, separated by commas", subtitles(pop) == {"site-a.test": "Helvetica + Bold", "ebay.test": "Autoplay allowed, Helvetica", "apple.test": "Autoplay and modal dialogs allowed",
+          "x.apple.test": "Autoplay blocked, modal dialogs allowed", "youtube.test": "Autoplay allowed until restart", "plain.test": NORMAL}, m)
+    r = pop.eval("""(() => { const q = (s) => document.querySelector(s).getBoundingClientRect(), mid = (r) => (r.top + r.bottom) / 2;
+      const c = q('.card'), g = q('.gear'), h = q('h1'), b = q('.badge'), v = q('.chevron'), i = getComputedStyle(document.querySelector('.favicon'));
+      const well = document.querySelector('.well'), w = getComputedStyle(well);
+      return { height: c.height, gear: Math.abs(mid(g) - mid(h)), right: g.right, badge: Math.abs(mid(b) - mid(c)), chevron: Math.abs(mid(v) - mid(c)), order: b.right < v.left && v.right < c.right,
+        frame: i.backgroundColor + i.borderTopWidth, clipped: w.overflow === 'hidden' && parseFloat(w.borderTopLeftRadius) > 0 && well.contains(document.querySelector('.badge')),
+        titles: document.querySelectorAll('[title]').length }; })()""")
+    check("rows are about 20% lower than before (54 px)", r["height"] == 44, r)
+    check("the gear is level with the title", r["gear"] < 1.5, r)
+    check("badge and chevron: centered in the row, badge to the left of the chevron", r["badge"] < 1 and r["chevron"] < 1 and r["order"], r)
+    check("nothing is drawn behind the favicon", r["frame"] == "rgba(0, 0, 0, 0)0px", r)
+    check("the cards scroll inside a rounded shape that clips them", r["clipped"], r)
+    check("no tooltips", r["titles"] == 0, r)
+
+    # ------------------------------------------------------------------ popover: expanding cards
+    print("Popover: expanding cards")
+    spots = lambda: pop.eval("Object.fromEntries([...document.querySelectorAll('.card')].map(c => [c.dataset.domain, [c.querySelector('.row').getBoundingClientRect().top, c.getBoundingClientRect().height]]))")
+    before = spots()
+    pop.click(*pop.eval("(() => { const r = document.querySelector('[data-domain=\"ebay.test\"]').getBoundingClientRect(); return [r.left + 4, r.top + 4]; })()"))
+    time.sleep(0.03)
+    mid = spots()
+    time.sleep(0.4)
+    after = spots()
+    names = list(before)
+    above, below = names[: names.index("ebay.test") + 1], names[names.index("ebay.test") + 1:]
+    grown = after["ebay.test"][1] - 44
+    check("clicking a row's edge expands its card downward", grown > 150 and 44 <= mid["ebay.test"][1] <= after["ebay.test"][1], [mid, after])
+    check("the row itself and the cards above stay put", all(before[d][0] == mid[d][0] == after[d][0] for d in above), [before, after])
+    check("the cards below move down by exactly as much", all(d not in after or abs(after[d][0] - before[d][0] - grown) < 0.01 for d in below), [before, after])
+    d = details(pop, "ebay.test")
+    check("dates, with colons; not updated since it was added", d["added"] == "Added: Nov 14, 2023" and d["updated"] == "Last updated: Never", d)
+    check("menus show its settings", [d["autoplay"], d["popups"], d["text"]] == ["allow", "block", "helvetica"], d)
+    r = pop.eval("""(() => { const c = document.querySelector('[data-domain="ebay.test"]'), q = (s) => c.querySelector(s).getBoundingClientRect();
+      const labels = [...c.querySelectorAll('label')].map(l => l.textContent), text = [...c.querySelector('[data-setting=text]').options].map(o => o.textContent);
+      const lines = [...c.querySelectorAll('.dates, .remove')].map(n => { const r = n.getBoundingClientRect(); return [r.left, r.right, getComputedStyle(n).borderTopWidth]; }), b = getComputedStyle(c.querySelector('.btn-remove'));
+      return { labels, text, lines, icon: q('.favicon').left, chevron: q('.chevron').right, name: q('label').left, first: q('.dates').top - q('.row').bottom, button: [b.color, b.backgroundColor], says: c.querySelector('.btn-remove').textContent,
+        turn: new DOMMatrix(getComputedStyle(c.querySelector('.chevron')).transform).b, expanded: c.querySelector('.row').ariaExpanded }; })()""")
+    check("menu names", r["labels"] == ["Autoplay", "Modal Dialogs", "Text Overrides"] and r["text"] == ["None", "Helvetica", "Bold", "Helvetica + Bold"], r)
+    check("two dividers, inset like the card's contents; the first where the row ends", len(r["lines"]) == 2 and all(l == [r["icon"], r["chevron"], "1px"] for l in r["lines"]) and r["name"] == r["icon"] and r["first"] == 0, r)
+    check("chevron points down", round(r["turn"], 3) == 1 and r["expanded"] == "true", r)
+    check("Remove This Site: white on red", r["says"] == "Remove This Site" and r["button"] in (["rgb(255, 255, 255)", "rgb(217, 50, 41)"], ["rgb(255, 255, 255)", "rgb(207, 53, 44)"]), r)
+    toggle(pop, "site-a.test")
+    check("another card can be open at the same time", details(pop, "site-a.test") and details(pop, "ebay.test"))
+    check("room for the refresh button on the current site's card only, not shown yet", details(pop, "site-a.test")["room"] and not details(pop, "site-a.test")["refresh"] and not details(pop, "ebay.test")["room"], details(pop, "site-a.test"))
+    pop.eval(f"document.querySelector({json.dumps(card('site-a.test', '[data-setting=text]'))}).focus()")
+    pop.key("ArrowUp", 38)
+    time.sleep(0.35)
+    check("up arrow collapses the card in use, even with a menu focused, without changing it", not details(pop, "site-a.test") and details(pop, "ebay.test") and saved()["site-a.test"]["text"] == "both")
+    pop.key("ArrowUp", 38)
+    time.sleep(0.35)
+    check("up arrow again collapses the other one", not details(pop, "ebay.test") and spots() == before, [spots(), before])
+    check("a collapsed card keeps nothing behind", pop.eval("document.querySelectorAll('.details').length") == 0)
+    toggle(pop, "ebay.test")
+    toggle(pop, "ebay.test")
+    check("clicking the row again collapses it", spots() == before, spots())
+    pop.eval(f"(() => {{ const r = document.querySelector({json.dumps(card('ebay.test'))}); r.click(); r.click(); r.click(); }})()")
+    time.sleep(0.4)
+    check("quick clicks end in the right state", details(pop, "ebay.test") and spots()["ebay.test"] == after["ebay.test"], spots())
+    toggle(pop, "ebay.test")
+
+    # ------------------------------------------------------------------ popover: changing settings
+    print("Popover: changing settings")
+    toggle(pop, "site-a.test")
+    choose(pop, "site-a.test", "text", "bold")
+    rec, d = saved()["site-a.test"], details(pop, "site-a.test")
+    check("text: saved, applied live, added date kept, last updated now", rec["text"] == "bold" and rec["added"] == T0 and rec["changed"] > T0 and styles(p)["p"] == [GEORGIA, "700"] and d["added"] == "Added: Nov 14, 2023" and "Never" not in d["updated"], [rec, d, styles(p)])
+    check("the subtitle follows at once", d["subtitle"] == "Bold", d)
+    check("the refresh button appears", d["refresh"], d)
+    choose(pop, "site-a.test", "text", "both")
+    check("set back to what the page was loaded with: it goes away", not details(pop, "site-a.test")["refresh"], details(pop, "site-a.test"))
+    p.eval("window.before = true")
+    choose(pop, "site-a.test", "autoplay", "allow")
+    time.sleep(0.8)
+    check("autoplay: saved, but the page isn't refreshed by itself", settings_of(saved()["site-a.test"]) == {"autoplay": "allow", "text": "both"} and p.eval("window.before") is True and details(pop, "site-a.test")["refresh"], saved())
+    shut(pop)
+    pop = popover("site-a.test")
+    toggle(pop, "site-a.test")
+    check("still offered after closing and reopening the popover", details(pop, "site-a.test")["refresh"], details(pop, "site-a.test"))
+    click(pop, card("site-a.test", ".btn-refresh"))
+    time.sleep(1.2)
+    check("Refresh the Page: refreshed, and the button goes away", not p.eval("window.before") and not details(pop, "site-a.test")["refresh"], details(pop, "site-a.test"))
+    choose(pop, "site-a.test", "autoplay", "restart")
+    check("until restart: kept in session storage only", settings_of(saved()["site-a.test"]) == {"text": "both"} and settings_of(saved("session")["site-a.test"]) == {"autoplay": True}, [saved(), saved("session")])
+    d = details(pop, "site-a.test")
+    check("until restart: menu and subtitle; nothing to refresh, since the page already allows it", d["autoplay"] == "restart" and d["subtitle"] == "Autoplay allowed until restart, Helvetica + Bold" and not d["refresh"], d)
+    choose(pop, "site-a.test", "autoplay", "block")
+    choose(pop, "site-a.test", "text", "original")
+    d = details(pop, "site-a.test")
+    check("back to normal: still on the list, with nothing set", settings_of(saved()["site-a.test"]) == {} and saved()["site-a.test"]["added"] == T0 and "site-a.test" not in saved("session") and d["subtitle"] == NORMAL and d["remove"], [saved(), d])
+    choose(pop, "site-a.test", "text", "bold")
+    click(pop, card("site-a.test", ".btn-remove"))
+    d = details(pop, "site-a.test")
+    check("Remove This Site on the current one: gone, its card back to the defaults", "site-a.test" not in saved() and d["added"] == "Added: Not yet" and d["updated"] == "Last updated: Never" and d["text"] == "original" and not d["remove"] and d["subtitle"] == NORMAL, [saved(), d])
+    time.sleep(0.5)
+    check("…and the page is restored", styles(p)["p"] == [GEORGIA, "300"], styles(p))
+    choose(pop, "site-a.test", "text", "bold")
+    d = details(pop, "site-a.test")
+    check("adding it: dated today, and never updated", "Not yet" not in d["added"] and d["updated"] == "Last updated: Never" and saved()["site-a.test"]["added"] > T0, d)
+    toggle(pop, "site-a.test")
+    toggle(pop, "youtube.test")
+    choose(pop, "youtube.test", "text", "bold")
+    check("another site: saved, its subtitle follows, no refresh button", details(pop, "youtube.test")["subtitle"] == "Autoplay allowed until restart, Bold" and details(pop, "youtube.test")["refresh"] is None, details(pop, "youtube.test"))
+    toggle(pop, "youtube.test")
+    toggle(pop, "ebay.test")
+    here_before = spots()
+    click(pop, card("ebay.test", ".btn-remove"))
+    time.sleep(0.3)
+    check("removing another site: its card is gone and the list closes up", "ebay.test" not in subtitles(pop) and "ebay.test" not in saved() and spots() == {d: [y, 44] for d, y in zip([d for d in here_before if d != "ebay.test"], [r[0] for r in before.values()])}, [spots(), before])
+    shut(pop)
+
+    # ------------------------------------------------------------------ popover: settings page
+    print("Popover: settings page")
+    put({"site-a.test": {"text": "both"}, "apple.test": {"autoplay": "allow", "popups": "allow"}, "x.apple.test": {"autoplay": "block", "text": "bold"}, "plain.test": {}}, {"youtube.test": {"autoplay": True}, "apple.test": {"autoplay": True}})
+    pop = popover("site-a.test")
+    slid = lambda: pop.eval("new DOMMatrix(getComputedStyle(document.getElementById('track')).transform).m41")
+    check("the main page has no backup buttons or count", pop.eval("!document.querySelector('#main-page .backup') && !/\\d/.test(document.querySelector('.title').textContent)"))
+    click(pop, "#btn-settings")
+    check("the gear slides over to it", slid() == -420 and pop.eval("document.getElementById('main-page').inert") is True, slid())
+    r = pop.eval("[...document.querySelectorAll('#stats div')].map(d => [d.firstChild.textContent, d.lastChild.textContent])")
+    check("counts: sites, and each kind of override", r == [["Sites added", "5"], ["Autoplay allowed", "2"], ["Modal dialogs allowed", "1"], ["Helvetica", "0"], ["Bold", "1"], ["Helvetica + Bold", "1"]], r)
+    check("version", pop.eval("document.getElementById('version').textContent") == "Version " + json.load(open(os.path.join(EXT, "manifest.json")))["version"])
+    pop.key("ArrowLeft", 37)
+    time.sleep(0.3)
+    check("left arrow slides back", slid() == 0 and pop.eval("document.getElementById('settings-page').inert") is True, slid())
+    pop.key("ArrowLeft", 37)
+    time.sleep(0.3)
+    check("left arrow on the main page does nothing", slid() == 0)
+    click(pop, "#btn-settings")
+    click(pop, "#btn-back")
+    check("Back button", slid() == 0)
+    shut(pop)
+
+    # ------------------------------------------------------------------ parent domains
+    print("Subdomains of a listed site")
+    put({"site-a.test": {"autoplay": "allow", "text": "both"}})
+    sub = open_tab("sub.site-a.test")
+    pop = popover("sub.site-a.test")
+    m = cards(pop)
+    check("its card shows what it gets from the parent, which is in the list too", m == [["sub.site-a.test", "Autoplay allowed, Helvetica + Bold (from site-a.test)", True], ["site-a.test", "Autoplay allowed, Helvetica + Bold", False]], m)
+    toggle(pop, "sub.site-a.test")
+    choose(pop, "sub.site-a.test", "text", "original")
+    d = details(pop, "sub.site-a.test")
+    check("one setting overridden, the rest still inherited", settings_of(saved()["sub.site-a.test"]) == {"text": "original"} and d["autoplay"] == "allow" and d["subtitle"] == "Autoplay allowed, no text overrides" and styles(sub)["p"] == [GEORGIA, "300"], [saved(), d, styles(sub)])
+    choose(pop, "sub.site-a.test", "text", "both")
+    check("set back to the parent's value: follows the parent again", settings_of(saved()["sub.site-a.test"]) == {}, saved())
+    toggle(pop, "sub.site-a.test")
+    toggle(pop, "site-a.test")
+    choose(pop, "site-a.test", "autoplay", "block")
+    check("changing the parent: both subtitles follow, and the page can be refreshed from its card", subtitles(pop) == {"sub.site-a.test": "Helvetica + Bold", "site-a.test": "Helvetica + Bold"} and details(pop, "site-a.test")["refresh"], [cards(pop), details(pop, "site-a.test")])
+    shut(pop)
+    sub.eval("window.close(), 0")
+
+    # ------------------------------------------------------------------ favicons
+    print("Favicons")
+    icon = lambda sel: pop.eval(f"(document.querySelector({json.dumps(sel)} + ' .favicon img') || {{}}).src || ''")
+    clear()
+    pop = popover("site-a.test")
+    shown = wait(lambda: icon('[data-domain="site-a.test"]'))
+    check("the current site's icon is shown", shown.startswith("data:image/png"), shown[:60])
+    shut(pop)
+    cached = lambda: pop.eval("""new Promise(r => { const q = indexedDB.open('webstyle-icons', 1); q.onsuccess = () => { const s = q.result.transaction('icons').objectStore('icons');
+      const k = s.getAllKeys(); k.onsuccess = () => r(k.result); }; })""")
+    put({"site-a.test": {"text": "bold"}, "never-visited.test": {"text": "bold"}})
+    other = open_tab("other.test", "/frame.html")
+    pop = popover("other.test")
+    check("icons are kept on disk, but only those of sites on the list", cached() == ["site-a.test"], cached())
+    check("listed site's icon comes from the cache", wait(lambda: icon('[data-domain="site-a.test"]')) == shown)
+    check("a site that was never visited gets a globe", pop.eval("!!document.querySelector('[data-domain=\"never-visited.test\"] .favicon svg')"))
+    shut(pop)
+    pop = popover("other.test")
+    check("still shown in a new popover", wait(lambda: icon('[data-domain="site-a.test"]')) == shown)
+    shut(pop)
+    other.eval("window.close(), 0")
+
+    # ------------------------------------------------------------------ thousands of sites
+    print("Thousands of sites")
+    w.eval("""(() => { const o = {}; for (let i = 0; i < 10000; i++) o['site:site-' + i + '.example'] = {added: 1.6e12 + i, changed: 1.6e12 + i, ...(i % 2 ? {autoplay: 'allow'} : {text: 'both'})};
+      return chrome.storage.local.set(o); })()""")
+    time.sleep(2)
+    pop = popover("site-a.test")
+    r = pop.eval("""(async () => { const s = document.getElementById('scroller'), frame = () => new Promise(r => requestAnimationFrame(r)); const times = []; let rows = 0, last = performance.now();
+      for (let i = 0; i < 90; i++) { s.scrollTop += i < 45 ? 500 : s.scrollHeight / 50; await frame(); const n = performance.now(); times.push(n - last); last = n; rows = Math.max(rows, document.querySelectorAll('#list li').length); }
+      s.scrollTop = s.scrollHeight; await frame(); await frame();
+      const b = s.getBoundingClientRect(), lis = [...document.querySelectorAll('#list li')];
+      times.sort((a, b) => a - b);
+      return { rows, p95: times[85], inOrder: lis.every((l, i) => !i || l.offsetTop - lis[i - 1].offsetTop === 52), lastVisible: lis.at(-1).getBoundingClientRect().bottom <= b.bottom }; })()""")
+    print(f"    10,000 sites: at most {r['rows']} rows in the document, 95% of frames within {r['p95']:.1f} ms")
+    check("only the rows on screen are in the document", r["rows"] <= 20 and r["inOrder"] and r["lastVisible"], r)
+    check("scrolls smoothly", r["p95"] < 25, r)
+    shut(pop)
+    check("10,000 sites still need only two registrations", len(regs()) == 2, [i for i, _, _ in regs()])
+    clear()
+
+    # ------------------------------------------------------------------ backup and restore
+    print("Backup and restore")
+    put({"site-a.test": {"autoplay": "allow", "text": "bold"}, "keep.test": {"popups": "allow"}}, {"youtube.test": {"autoplay": True}})
+    pop = popover("site-a.test")
+    click(pop, "#btn-settings")
+    click(pop, "#btn-export")
+    msg = wait(lambda: pop.eval("document.getElementById('status').textContent"))
+    files = [f for f in os.listdir(b.downloads) if f.endswith(".txt")]
+    text = open(os.path.join(b.downloads, files[0]), encoding="utf-8").read() if files else ""
+    check("Export saves a .txt to Downloads and says where", len(files) == 1 and files[0].startswith("WebStyle Settings ") and msg.startswith("Exported 2 sites to ") and msg.endswith("/Downloads/" + files[0]), [files, msg])
+    check("saved sites are in it, until-restart ones aren't", "allow-autoplay bold" in text and "keep.test" in text and "youtube" not in text, text)
+    shut(pop)
+    put({"site-a.test": {"text": "helvetica"}, "mine.test": {"text": "bold"}})
     src = os.path.join(b.dir, "import.txt")
-    with open(src, "w") as f:
-        f.write(exported.replace("site-a.test    bold", "site-a.test    helvetica").rstrip("\n") + "\nnew.test    bold helvetica\n")
-    w.eval(f"chrome.tabs.create({{url: chrome.runtime.getURL('import/import.html')}}).then(() => 0)")
+    with open(src, "w", encoding="utf-8") as f:
+        f.write(text)
+    w.eval("chrome.tabs.create({url: chrome.runtime.getURL('import/import.html')}).then(() => 0)")
     imp = b.page("/import/import.html")
-    wait(lambda: imp.eval("document.readyState") == "complete"); time.sleep(0.5)
+    wait(lambda: imp.eval("document.readyState") == "complete")
+    time.sleep(0.5)
     imp.call("Page.enable")
     imp.call("Page.setInterceptFileChooserDialog", {"enabled": True})
     imp.eval("delete window.showOpenFilePicker; 0")
-    # A real (trusted) click, so the page gets user activation and its file input can open.
-    box = imp.eval("(() => { const r = document.getElementById('choose').getBoundingClientRect(); return [r.x + r.width/2, r.y + r.height/2]; })()")
-    for t in ("mousePressed", "mouseReleased"):
-        imp.call("Input.dispatchMouseEvent", {"type": t, "x": box[0], "y": box[1], "button": "left", "clickCount": 1})
+    imp.click(*imp.eval("(() => { const r = document.getElementById('choose').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()"))
     time.sleep(0.5)
     node = imp.call("DOM.querySelector", {"nodeId": imp.call("DOM.getDocument")["root"]["nodeId"], "selector": "#file"})["nodeId"]
     imp.call("DOM.setFileInputFiles", {"nodeId": node, "files": [src]})
     msg = wait(lambda: imp.eval("document.getElementById('msg').textContent"))
-    print("    " + msg)
-    got = {e["domain"]: e for e in w.eval("chrome.storage.local.get('sites').then(s => s.sites)")}
-    check("import merges: kept, updated, added",
-          set(got) == {"keep.test", "site-a.test", "new.test"} and got["site-a.test"]["features"] == {"bold": False, "helvetica": True}
-          and got["keep.test"]["features"]["bold"] and got["new.test"]["features"] == {"bold": True, "helvetica": True}, got)
-    check("import message counts", "1 new, 1 updated" in msg, msg)
-    time.sleep(0.5)
-    check("imported settings applied live", styles(p)["p"] == [HELV, "300"], styles(p))
+    check("Import reports what it did", "Imported 2 sites" in msg and "1 new, 1 updated" in msg, msg)
+    s = {d: settings_of(r) for d, r in saved().items()}
+    check("Import merges: kept, replaced, added", s == {"mine.test": {"text": "bold"}, "site-a.test": {"autoplay": "allow", "text": "bold"}, "keep.test": {"popups": "allow"}}, s)
+    time.sleep(0.6)
+    pop = b.page("/popup/popup.html")
+    r = pop.eval("[document.body.classList.contains('settings-open'), document.getElementById('status').textContent]")
+    check("…and comes back to the settings page with the result", r[0] and r[1] == msg, r)
+    shut(pop)
+    check("imported styles applied live", styles(p)["p"] == [GEORGIA, "700"], styles(p))
+
+    # ------------------------------------------------------------------ restart
+    print("Restarting the browser")
+    put({"site-a.test": {"text": "bold"}}, {"site-a.test": {"autoplay": True, "popups": True}})
+    check("before: allowed until restart", set(saved("session")) == {"site-a.test"})
+    b.kill()
+    b.start()
+    w = b.worker()
+    check("after: that's forgotten, saved settings aren't", saved("session") == {} and settings_of(saved()["site-a.test"]) == {"text": "bold"}, [saved(), saved("session")])
+    p = open_tab("site-a.test")
+    check("after: styles still registered", styles(p)["p"] == [GEORGIA, "700"], styles(p))
 finally:
     print(f"\n{passed} passed, {failed} failed")
     b.close()
