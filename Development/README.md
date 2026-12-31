@@ -7,6 +7,7 @@ The extension itself is in `../WebStyle` (load it via chrome://extensions → Lo
 Each feature keeps to its own files, so one can be changed without touching the others:
 
 - `content/autoplay-main.js`, `content/autoplay.js` — autoplay blocking (from Autoplay Stopper 2.1.1): the page-world engine, and its isolated-world half.
+- `content/animations.js` — stops endless animations while they're out of view. Follows the Autoplay setting.
 - `content/popups.js` — popup blocking and unfreezing pages. The wording rules are at the top of the file.
 - `css/`, and "Text styles" in `background.js` — font overrides.
 - `shared/settings.js` — what the settings are, how they're stored, and how a site's settings are worked out. `content/config.js` reads them for the content scripts.

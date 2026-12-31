@@ -2,7 +2,7 @@
 
 A Chromium extension for general website modifications: it stops autoplaying media, closes newsletter and coupon popups, and overrides fonts, with separate settings for each site.
 
-- **Autoplay** is blocked everywhere unless you allow it on a site. Videos and audio wait until you play them yourself, and auto-advancing carousels are paused, with their own pause button where they have one (you can start them again with it).
+- **Autoplay** is blocked everywhere unless you allow it on a site. Videos and audio wait until you play them yourself, and auto-advancing carousels are paused, with their own pause button where they have one (you can start them again with it). Endless animations that are out of view stand still until you scroll to them.
 - **Modal dialogs** that nobody asked for are blocked everywhere unless you allow them on a site. Newsletter signups, coupons, notification pitches and the like are closed when they open by themselves, using their own close button where possible, and pages left frozen by a popup (including one hidden by another blocker) scroll again. Popups you open yourself are left alone, and so are sign-in, payment, cart, age, cookie, region and subscription prompts. When in doubt, it does nothing.
 - **Text** is left as the site made it unless you choose Helvetica, bold, or both. Icon fonts (Material Icons/Symbols, Font Awesome, Glyphicons) are left alone so icons don't turn into words.
 
@@ -18,7 +18,7 @@ Settings for a site include its subdomains. A subdomain can have settings of its
 - The gear button opens the settings page, with the number of sites and overrides, backups, and the version. Export saves a .txt file with all of your sites to your downloads folder. Import merges a backup into your list (sites in both take the backup's settings). The Back button or the left arrow key takes you back.
 - Right-click a video or audio player for "Play Media" / "Pause Media", even if something is covering it.
 
-Unwanted dialogs are recognized by their English wording and by the services that make them, so some will get through, especially in other languages. If something you need doesn't open on a site, set Modal Dialogs to "Allowed until restart" there and refresh the page. Carousels that a site moves with its own private code, without offering a pause button, keep moving.
+Unwanted dialogs are recognized by their English wording and by the services that make them, so some will get through, especially in other languages. If something you need doesn't open on a site, set Modal Dialogs to "Allowed until restart" there and refresh the page. Some carousels move once or a few times before WebStyle can tell what's moving them.
 
 ## Installation
 
