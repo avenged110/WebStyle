@@ -246,13 +246,13 @@ try:
       const c = q('.card'), g = q('.gear'), h = q('h1'), b = q('.badge'), v = q('.chevron'), i = getComputedStyle(document.querySelector('.favicon'));
       const area = document.getElementById('scroller'), w = getComputedStyle(area), a = area.getBoundingClientRect();
       return { height: c.height, gear: Math.abs(mid(g) - mid(h)), right: g.right, badge: Math.abs(mid(b) - mid(c)), chevron: Math.abs(mid(v) - mid(c)), order: b.right < v.left && v.right < c.right,
-        frame: i.backgroundColor + i.borderTopWidth, area: [a.left, a.right, a.bottom - innerHeight, a.top > h.bottom, w.borderRadius], width: c.width, darker: w.backgroundColor !== getComputedStyle(document.body).backgroundColor,
+        frame: i.backgroundColor + i.borderTopWidth, area: [a.left, a.right, a.bottom - innerHeight, a.top > h.bottom, w.borderRadius], width: c.width, sides: [c.left - h.left, c.right - g.right], darker: w.backgroundColor !== getComputedStyle(document.body).backgroundColor,
         titles: document.querySelectorAll('[title]').length }; })()""")
     check("rows are about 20% lower than before (54 px)", r["height"] == 44, r)
     check("the gear is level with the title", r["gear"] < 1.5, r)
     check("badge and chevron: centered in the row, badge to the left of the chevron", r["badge"] < 1 and r["chevron"] < 1 and r["order"], r)
     check("nothing is drawn behind the favicon", r["frame"] == "rgba(0, 0, 0, 0)0px", r)
-    check("the list fills the popover below the header, on the darker color, with rows as wide as before", r["area"] == [0, 420, 0, True, "0px"] and r["width"] == 370 and r["darker"], r)
+    check("the list fills the popover below the header, on the darker color, and the cards line up with the header", r["area"] == [0, 420, 0, True, "0px"] and r["width"] == 388 and r["sides"] == [0, 0] and r["darker"], r)
     check("no tooltips", r["titles"] == 0, r)
 
     # ------------------------------------------------------------------ popover: expanding cards
@@ -276,14 +276,15 @@ try:
     r = pop.eval("""(() => { const c = document.querySelector('[data-domain="ebay.test"]'), q = (s) => c.querySelector(s).getBoundingClientRect();
       const labels = [...c.querySelectorAll('label')].map(l => l.textContent), text = [...c.querySelector('[data-setting=text]').options].map(o => o.textContent);
       const lines = [...c.querySelectorAll('.about, .settings')].map(n => { const r = n.getBoundingClientRect(); return [r.left, r.right, getComputedStyle(n).borderTopWidth]; }), b = getComputedStyle(c.querySelector('.btn-remove'));
-      return { labels, text, lines, icon: q('.favicon').left, chevron: q('.chevron').right, name: q('label').left, first: q('.about').top - q('.row').bottom, second: q('.settings').top < q('label').top && q('.settings').top >= q('.dates').bottom,
+      return { labels, text, lines, icon: q('.favicon').left, chevron: q('.chevron').right, name: q('label').left, first: q('.settings').top - q('.row').bottom, second: q('.about').top >= q('[data-setting=text]').bottom, sameSize: q('.btn-remove').width === q('.picker').width && q('.btn-remove').height === q('.picker').height && q('.btn-remove').left === q('.picker').left,
         beside: (() => { const d = q('.dates'), b = q('.btn-remove'), t = c.querySelector('.updated'), was = t.textContent; let widest = 0;
           for (let m = 0; m < 12; m++) for (const day of [20, 28, 30]) { t.textContent = 'Last updated: ' + new Date(2028, m, day).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); widest = Math.max(widest, q('.dates').right); }
           t.textContent = was; return { middle: Math.abs(d.top + d.bottom - b.top - b.bottom) / 2, gap: b.left - widest, right: b.right, fits: c.querySelector('.btn-remove').scrollWidth <= Math.ceil(b.width) }; })(), button: [b.color, b.backgroundColor], says: c.querySelector('.btn-remove').textContent,
         turn: new DOMMatrix(getComputedStyle(c.querySelector('.chevron')).transform).b, expanded: c.querySelector('.row').ariaExpanded }; })()""")
     check("menu names", r["labels"] == ["Autoplay", "Modal Dialogs", "Text Overrides"] and r["text"] == ["None", "Helvetica", "Bold", "Helvetica + Bold"], r)
     check("two dividers, inset like the card's contents; the first where the row ends", len(r["lines"]) == 2 and all(l == [r["icon"], r["chevron"], "1px"] for l in r["lines"]) and r["name"] == r["icon"] and r["first"] == 0, r)
-    check("the second divider is above the menus", r["second"], r)
+    check("the second divider is below the menus, with the dates and Remove This Site under it", r["second"], r)
+    check("Remove This Site is the size of a menu", r["sameSize"], r)
     check("Remove This Site: right of the dates, centered on them, clear of the widest date", r["beside"]["middle"] <= 0.5 and r["beside"]["gap"] >= 12 and r["beside"]["right"] == r["chevron"] and r["beside"]["fits"], r["beside"])
     check("chevron points down", round(r["turn"], 3) == 1 and r["expanded"] == "true", r)
     check("Remove This Site: white on red", r["says"] == "Remove This Site" and r["button"] in (["rgb(255, 255, 255)", "rgb(217, 50, 41)"], ["rgb(255, 255, 255)", "rgb(207, 53, 44)"]), r)
@@ -437,9 +438,18 @@ try:
       s.scrollTop = s.scrollHeight; await frame(); await frame();
       const b = s.getBoundingClientRect(), lis = [...document.querySelectorAll('#list li')];
       times.sort((a, b) => a - b);
-      return { rows, p95: times[85], inOrder: lis.every((l, i) => !i || l.offsetTop - lis[i - 1].offsetTop === 52), lastVisible: lis.at(-1).getBoundingClientRect().bottom <= b.bottom }; })()""")
+      return { rows, p95: times[85], inOrder: lis.every((l, i) => !i || l.offsetTop - lis[i - 1].offsetTop === 52), lastVisible: lis.at(-1).getBoundingClientRect().bottom <= b.bottom, below: b.bottom - lis.at(-1).getBoundingClientRect().bottom }; })()""")
     print(f"    10,000 sites: at most {r['rows']} rows in the document, 95% of frames within {r['p95']:.1f} ms")
-    check("only the rows on screen are in the document", r["rows"] <= 20 and r["inOrder"] and r["lastVisible"], r)
+    check("only the rows on screen are in the document", r["rows"] <= 45 and r["inOrder"] and r["lastVisible"], r)
+    check("16 px below the last card", r["below"] == 16, r)
+    g = pop.eval("""(async () => { const s = document.getElementById('scroller'), box = s.getBoundingClientRect(); let gaps = 0, changes = 0; new MutationObserver(r => changes += r.length).observe(document.getElementById('list'), { childList: true, attributes: true, subtree: true });
+      s.scrollTop = 0; await new Promise(r => setTimeout(r, 200)); changes = 0;
+      for (let i = 0; i < 80; i++) { s.scrollTop += 300; s.dispatchEvent(new Event('scroll'));
+        const cs = [...document.querySelectorAll('.card')].map(c => c.getBoundingClientRect()); if (cs[0].top > box.top + 8 || cs.at(-1).bottom < box.bottom - 8) gaps++;
+        await new Promise(r => requestAnimationFrame(r)); }
+      await new Promise(r => setTimeout(r, 100)); const t = s.scrollTop; changes = 0; s.scrollTop = t + 40; await new Promise(r => setTimeout(r, 100)); return { gaps, changes }; })()""")
+    check("no gaps while flicking through at 18,000 px a second", g["gaps"] == 0, g)
+    check("a short scroll changes nothing in the document", g["changes"] == 0, g)
     check("scrolls smoothly", r["p95"] < 25, r)
     shut(pop)
     check("10,000 sites still need only two registrations", len(regs()) == 2, [i for i, _, _ in regs()])

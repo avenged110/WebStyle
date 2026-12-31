@@ -19,11 +19,13 @@
   const $ = (id) => document.getElementById(id);
   const template = (id) => $(id).content.firstElementChild;
 
-  const PAD = 8; // around the list (popup.css: .scroller)
+  const PAD = 8; // above the list (popup.css: .scroller)
+  const PAD_BOTTOM = 16; // and below it
   const GAP = 8; // between cards
   const CLOSED = 44; // a closed card (popup.css: .row, and its card's border)
   const ROW = CLOSED + GAP;
-  const OVERSCAN = 4; // cards kept in the document above and below what's visible
+  const OVERSCAN = 14; // cards kept in the document above and below what's visible…
+  const REFILL_AT = 12 * ROW; // …and how close scrolling gets to the last of them before a few more are added
   const DURATION = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180; // popup.css: --speed
 
   const RESTART = "restart"; // menu value for "Allowed until restart"
@@ -135,13 +137,15 @@
     if (!src) return holder.replaceChildren(template("globe-template").cloneNode(true));
     const img = new Image();
     img.alt = "";
-    img.decoding = "sync";
+    img.decoding = here === domain ? "sync" : "async"; // never hold up scrolling for one
     img.src = src;
     holder.replaceChildren(img);
   }
 
+  const cardTemplate = template("card-template");
+
   function makeCard(domain) {
-    const card = template("card-template").cloneNode(true);
+    const card = cardTemplate.cloneNode(true);
     const row = card.querySelector(".row");
     card.dataset.domain = domain;
     card.querySelector(".domain").textContent = domain || describeUnavailable();
@@ -218,6 +222,7 @@
   // ---------------------------------------------------------------------------------------------
   // The list
   // ---------------------------------------------------------------------------------------------
+  let viewHeight = 0; // of the scrolling area; it never changes
   let order = []; // every card's domain, top to bottom; the first is the current site's ("" if there isn't one)
   const sized = new Map(); // domain → { index, height, from, to, start, reveal }, for cards that aren't ROW tall
   const cards = new Map(); // domain → its <li>, for those in the document
@@ -255,21 +260,33 @@
     return low;
   }
 
-  /** Puts the cards that are on screen into the document, in order, and takes the others out. `refill` updates what they say. */
+  let listHeight = -1;
+  let drawn = { top: 0, bottom: -1 }; // how far the cards in the document reach, short of the ends of the list
+  const placed = new WeakMap(); // card → { i, y, height, count } as last written, so only what changed is touched
+
+  /**
+   * Puts the cards on screen, and a good many above and below them, into the document, in order, and takes the
+   * others out. `refill` updates what they say.
+   */
   function render(refill = false) {
-    el.list.style.height = `${Math.max(0, topOf(order.length) - GAP)}px`;
+    const height = Math.max(0, topOf(order.length) - GAP);
+    if (height !== listHeight) el.list.style.height = `${(listHeight = height)}px`;
+    let scrollTop = el.scroller.scrollTop;
     for (const size of sized.values()) {
       if (!size.reveal) continue;
       // Growing past the bottom edge: scroll along with it, but never so far that its row leaves at the top.
       const top = topOf(size.index);
-      const over = top + size.height - GAP + 2 * PAD - el.scroller.clientHeight;
-      if (Math.min(over, top) > el.scroller.scrollTop) el.scroller.scrollTop = Math.min(over, top);
+      const over = top + size.height - GAP + PAD + PAD_BOTTOM - viewHeight;
+      if (Math.min(over, top) > scrollTop) el.scroller.scrollTop = scrollTop = Math.min(over, top);
     }
-    const top = el.scroller.scrollTop - PAD;
-    const end = top + el.scroller.clientHeight + OVERSCAN * ROW;
+    const top = scrollTop - PAD;
+    const end = top + viewHeight + OVERSCAN * ROW;
     const first = Math.max(0, indexAt(Math.max(0, top)) - OVERSCAN);
     const wanted = new Map(); // domain → [index, top]
-    for (let i = first, y = topOf(first); i < order.length && y < end; y += heightOf(order[i++])) wanted.set(order[i], [i, y]);
+    let i = first;
+    let y = topOf(first);
+    for (; i < order.length && y < end; y += heightOf(order[i++])) wanted.set(order[i], [i, y]);
+    drawn = { top: first ? topOf(first) : -Infinity, bottom: i < order.length ? y : Infinity };
 
     for (const [domain, card] of cards) {
       if (wanted.has(domain)) continue;
@@ -278,7 +295,7 @@
     }
     let previous = null;
     const fresh = [];
-    for (const [domain, [i, y]] of wanted) {
+    for (const [domain, [index, at]] of wanted) {
       let card = cards.get(domain);
       const isNew = !card;
       if (isNew) {
@@ -286,10 +303,7 @@
         if (domain) fresh.push(domain);
       }
       if (isNew || (refill && !card.classList.contains("leaving"))) fillCard(card, domain);
-      card.style.top = `${y}px`;
-      card.style.height = `${Math.max(0, heightOf(domain) - GAP)}px`;
-      card.setAttribute("aria-posinset", i + 1);
-      card.setAttribute("aria-setsize", order.length);
+      place(card, index, at, Math.max(0, heightOf(domain) - GAP));
       const next = previous ? previous.nextSibling : el.list.firstChild;
       if (next !== card) el.list.insertBefore(card, next);
       previous = card;
@@ -297,9 +311,22 @@
     if (fresh.length) loadIcons(fresh);
   }
 
+  function place(card, i, y, height) {
+    const was = placed.get(card) || {};
+    if (was.y !== y) card.style.top = `${y}px`;
+    if (was.height !== height) card.style.height = `${height}px`;
+    if (was.i !== i) card.setAttribute("aria-posinset", i + 1);
+    if (was.count !== order.length) card.setAttribute("aria-setsize", order.length);
+    placed.set(card, { i, y, height, count: order.length });
+  }
+
+  // Scrolling itself is Chromium's business and needs nothing from here, until the cards that are ready run low.
   let scrollFrame = 0;
   el.scroller.addEventListener("scroll", () => {
-    if (!scrollFrame) scrollFrame = requestAnimationFrame(() => ((scrollFrame = 0), render()));
+    if (scrollFrame) return;
+    const top = el.scroller.scrollTop - PAD;
+    if (top - drawn.top > REFILL_AT && drawn.bottom - top - viewHeight > REFILL_AT) return;
+    scrollFrame = requestAnimationFrame(() => ((scrollFrame = 0), render()));
   }, { passive: true });
 
   /** Cached icons first, then (for missing or old ones) Chromium's current ones. */
@@ -596,6 +623,7 @@
     }
     // The current site's cached icon is ready before the first paint; the others are a few milliseconds behind.
     if (here) await Promise.race([ICONS.load([here]), new Promise((r) => setTimeout(r, 60))]);
+    viewHeight = el.scroller.clientHeight;
     arrange();
     render();
     askPage();

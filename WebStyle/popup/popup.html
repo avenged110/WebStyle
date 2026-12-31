@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
+    <script src="size.js"></script>
     <div id="viewport">
       <div id="track">
         <!-- ============================== Main page ============================== -->
@@ -68,12 +69,12 @@
     </template>
     <template id="details-template">
       <div class="details">
+        <div class="settings"></div>
+        <div class="refresh"><button type="button" class="btn accent btn-refresh">Refresh the Page</button></div>
         <div class="about">
           <div class="dates"><span class="added"></span><span class="updated"></span></div>
           <button type="button" class="btn danger btn-remove">Remove This Site</button>
         </div>
-        <div class="settings"></div>
-        <div class="refresh"><button type="button" class="btn accent btn-refresh">Refresh the Page</button></div>
       </div>
     </template>
     <template id="globe-template">
