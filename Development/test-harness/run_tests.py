@@ -244,15 +244,15 @@ try:
           "x.apple.test": "Autoplay blocked, modal dialogs allowed", "youtube.test": "Autoplay allowed until restart", "plain.test": NORMAL}, m)
     r = pop.eval("""(() => { const q = (s) => document.querySelector(s).getBoundingClientRect(), mid = (r) => (r.top + r.bottom) / 2;
       const c = q('.card'), g = q('.gear'), h = q('h1'), b = q('.badge'), v = q('.chevron'), i = getComputedStyle(document.querySelector('.favicon'));
-      const well = document.querySelector('.well'), w = getComputedStyle(well);
+      const area = document.getElementById('scroller'), w = getComputedStyle(area), a = area.getBoundingClientRect();
       return { height: c.height, gear: Math.abs(mid(g) - mid(h)), right: g.right, badge: Math.abs(mid(b) - mid(c)), chevron: Math.abs(mid(v) - mid(c)), order: b.right < v.left && v.right < c.right,
-        frame: i.backgroundColor + i.borderTopWidth, clipped: w.overflow === 'hidden' && parseFloat(w.borderTopLeftRadius) > 0 && well.contains(document.querySelector('.badge')),
+        frame: i.backgroundColor + i.borderTopWidth, area: [a.left, a.right, a.bottom - innerHeight, a.top > h.bottom, w.borderRadius], width: c.width, darker: w.backgroundColor !== getComputedStyle(document.body).backgroundColor,
         titles: document.querySelectorAll('[title]').length }; })()""")
     check("rows are about 20% lower than before (54 px)", r["height"] == 44, r)
     check("the gear is level with the title", r["gear"] < 1.5, r)
     check("badge and chevron: centered in the row, badge to the left of the chevron", r["badge"] < 1 and r["chevron"] < 1 and r["order"], r)
     check("nothing is drawn behind the favicon", r["frame"] == "rgba(0, 0, 0, 0)0px", r)
-    check("the cards scroll inside a rounded shape that clips them", r["clipped"], r)
+    check("the list fills the popover below the header, on the darker color, with rows as wide as before", r["area"] == [0, 420, 0, True, "0px"] and r["width"] == 370 and r["darker"], r)
     check("no tooltips", r["titles"] == 0, r)
 
     # ------------------------------------------------------------------ popover: expanding cards
@@ -275,11 +275,16 @@ try:
     check("menus show its settings", [d["autoplay"], d["popups"], d["text"]] == ["allow", "block", "helvetica"], d)
     r = pop.eval("""(() => { const c = document.querySelector('[data-domain="ebay.test"]'), q = (s) => c.querySelector(s).getBoundingClientRect();
       const labels = [...c.querySelectorAll('label')].map(l => l.textContent), text = [...c.querySelector('[data-setting=text]').options].map(o => o.textContent);
-      const lines = [...c.querySelectorAll('.dates, .remove')].map(n => { const r = n.getBoundingClientRect(); return [r.left, r.right, getComputedStyle(n).borderTopWidth]; }), b = getComputedStyle(c.querySelector('.btn-remove'));
-      return { labels, text, lines, icon: q('.favicon').left, chevron: q('.chevron').right, name: q('label').left, first: q('.dates').top - q('.row').bottom, button: [b.color, b.backgroundColor], says: c.querySelector('.btn-remove').textContent,
+      const lines = [...c.querySelectorAll('.about, .settings')].map(n => { const r = n.getBoundingClientRect(); return [r.left, r.right, getComputedStyle(n).borderTopWidth]; }), b = getComputedStyle(c.querySelector('.btn-remove'));
+      return { labels, text, lines, icon: q('.favicon').left, chevron: q('.chevron').right, name: q('label').left, first: q('.about').top - q('.row').bottom, second: q('.settings').top < q('label').top && q('.settings').top >= q('.dates').bottom,
+        beside: (() => { const d = q('.dates'), b = q('.btn-remove'), t = c.querySelector('.updated'), was = t.textContent; let widest = 0;
+          for (let m = 0; m < 12; m++) for (const day of [20, 28, 30]) { t.textContent = 'Last updated: ' + new Date(2028, m, day).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); widest = Math.max(widest, q('.dates').right); }
+          t.textContent = was; return { middle: Math.abs(d.top + d.bottom - b.top - b.bottom) / 2, gap: b.left - widest, right: b.right, fits: c.querySelector('.btn-remove').scrollWidth <= Math.ceil(b.width) }; })(), button: [b.color, b.backgroundColor], says: c.querySelector('.btn-remove').textContent,
         turn: new DOMMatrix(getComputedStyle(c.querySelector('.chevron')).transform).b, expanded: c.querySelector('.row').ariaExpanded }; })()""")
     check("menu names", r["labels"] == ["Autoplay", "Modal Dialogs", "Text Overrides"] and r["text"] == ["None", "Helvetica", "Bold", "Helvetica + Bold"], r)
     check("two dividers, inset like the card's contents; the first where the row ends", len(r["lines"]) == 2 and all(l == [r["icon"], r["chevron"], "1px"] for l in r["lines"]) and r["name"] == r["icon"] and r["first"] == 0, r)
+    check("the second divider is above the menus", r["second"], r)
+    check("Remove This Site: right of the dates, centered on them, clear of the widest date", r["beside"]["middle"] <= 0.5 and r["beside"]["gap"] >= 12 and r["beside"]["right"] == r["chevron"] and r["beside"]["fits"], r["beside"])
     check("chevron points down", round(r["turn"], 3) == 1 and r["expanded"] == "true", r)
     check("Remove This Site: white on red", r["says"] == "Remove This Site" and r["button"] in (["rgb(255, 255, 255)", "rgb(217, 50, 41)"], ["rgb(255, 255, 255)", "rgb(207, 53, 44)"]), r)
     toggle(pop, "site-a.test")
@@ -291,10 +296,16 @@ try:
     check("up arrow collapses the card in use, even with a menu focused, without changing it", not details(pop, "site-a.test") and details(pop, "ebay.test") and saved()["site-a.test"]["text"] == "both")
     pop.key("ArrowUp", 38)
     time.sleep(0.35)
+    ringed = lambda: pop.eval("!!document.querySelector(':focus-visible')")
+    check("…and leaves no focus ring", not ringed())
     check("up arrow again collapses the other one", not details(pop, "ebay.test") and spots() == before, [spots(), before])
     check("a collapsed card keeps nothing behind", pop.eval("document.querySelectorAll('.details').length") == 0)
     toggle(pop, "ebay.test")
     toggle(pop, "ebay.test")
+    toggle(pop, "ebay.test")
+    pop.key("ArrowUp", 38)
+    time.sleep(0.35)
+    check("no focus ring either after a click on the row and the up arrow", not ringed() and not details(pop, "ebay.test"))
     check("clicking the row again collapses it", spots() == before, spots())
     pop.eval(f"(() => {{ const r = document.querySelector({json.dumps(card('ebay.test'))}); r.click(); r.click(); r.click(); }})()")
     time.sleep(0.4)

@@ -61,6 +61,7 @@
   const strSplit = StringRef.prototype.split;
   const PromiseThen = Promise.prototype.then;
   const setTimeoutN = W.setTimeout;
+  const setIntervalN = W.setInterval;
   const MO = W.MutationObserver;
   const moObserve = MO.prototype.observe;
   const CustomEventRef = W.CustomEvent;
@@ -279,6 +280,8 @@
       setMode(msg.mode === "allow" ? "allow" : "block");
     } else if (msg.type === "carousel") {
       stopCarousel(msg.id);
+    } else if (msg.type === "carouselResumed") {
+      resumedAt = DateNow();
     } else if (msg.type === "input") {
       // A click relayed from an ancestor frame (already translated into our coordinates),
       // or the context-menu "Play Media" command.
@@ -335,6 +338,129 @@
       }
     } catch (e) {}
     postToIsolated({ type: "carouselStopped", id, stopped });
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Carousels that a site moves with a timer of its own
+  // ---------------------------------------------------------------------------------------------
+  // Slow timers are watched as they run. One that changes nothing on the page except a carousel, which moves on
+  // each time, is a carousel's timer: it's never run again. Anything it does besides that, and it's left alone.
+  // Fast timers (animations, countdowns, polling) aren't touched at all.
+  const TIMER_MIN_MS = 1500;
+  const TIMER_MAX_MS = 60000;
+  const TIMER_SETTLE_MS = 80; // frameworks may only update the page a moment after the timer has run
+  // What it takes: one direct hit of a repeating timer, two of a chain of one-off timers, or three in a row of a
+  // timer whose effect only shows a moment later.
+  const TIMER_PROOF = 6;
+  const CAROUSEL_NAME = /carousel|slide|swiper|splide|slick|glide|flickity|embla|keen|owl-|rotat|banner|marquee|cycle/i;
+  const STATE_ATTRIBUTES = { class: 1, "aria-hidden": 1, "aria-current": 1, "aria-selected": 1, inert: 1, tabindex: 1 };
+  const proof = new Map(); // timer (where it's set, its code and delay) -> evidence so far
+  const freed = new Set(); // timers started by the visitor pressing a carousel's play button
+  let resumedAt = 0;
+  let watchedRuns = 0;
+
+  /** The outermost carousel around `node`, or null. */
+  function carouselAround(node) {
+    let found = null;
+    for (let n = node, i = 0; n && i < 14; n = parentOf(n), i++) {
+      const ln = call(gLocalName, n);
+      if (ln === "body" || ln === "html") break;
+      const name = ["class", "id", "aria-roledescription"].map((a) => call(nGetAttribute, n, a) || "").join(" ") + " " + ln;
+      if (matchesRe(CAROUSEL_NAME, name)) found = n;
+    }
+    return found;
+  }
+
+  /** "carousel": all these changes are one carousel moving on; "other": something else changed; "": nothing did. */
+  function readChanges(records) {
+    if (!records.length) return "";
+    let carousel = null;
+    let moved = false;
+    const items = new Set();
+    for (const { target, type, attributeName } of records) {
+      const node = call(gNodeType, target) === 1 ? target : parentOf(target);
+      const around = node && carouselAround(node);
+      if (!around || (carousel && around !== carousel)) return "other";
+      carousel = around;
+      if (type !== "attributes") continue;
+      if (attributeName === "style") {
+        if (matchesRe(/translate|(^|[\s;-])left\s*:|opacity/i, call(nGetAttribute, node, "style") || "")) moved = true;
+      } else if (STATE_ATTRIBUTES[attributeName] === 1) {
+        items.add(node);
+      }
+    }
+    return moved || items.size > 1 ? "carousel" : "other";
+  }
+
+  function addProof(key, amount) {
+    proof.set(key, (proof.get(key) || 0) + amount);
+  }
+
+  /** Runs a slow timer's callback and notes what it changed. */
+  function runWatched(key, repeats, fn, self, args) {
+    if (lastInput && DateNow() - lastInput.time < 2000) return ReflectApply(fn, self, args); // the visitor may be behind it
+    const run = ++watchedRuns;
+    let settled = false;
+    const later = [];
+    const mo = new MO((records) => {
+      for (const rec of records) later[later.length] = rec;
+    });
+    call(moObserve, mo, document, { subtree: true, childList: true, attributes: true });
+    try {
+      return ReflectApply(fn, self, args);
+    } finally {
+      try {
+        const direct = readChanges(mo.takeRecords());
+        if (direct) {
+          settled = true;
+          mo.disconnect();
+          if (direct === "carousel") addProof(key, repeats ? 6 : 3);
+          else proof.set(key, -Infinity);
+        }
+      } catch (e) {}
+      if (!settled) {
+        // Nothing yet. Look again shortly, along with anything that scrolls.
+        const scrolled = (e) => {
+          const t = call(gTarget, e);
+          if (call(gNodeType, t) === 1) later[later.length] = { target: t, type: "scroll" };
+        };
+        call(addEL, document, "scroll", scrolled, true);
+        call(setTimeoutN, W, () => {
+          try {
+            mo.disconnect();
+            call(removeEL, document, "scroll", scrolled, true);
+            const scroll = later.find((rec) => rec.type === "scroll");
+            const result = readChanges(later.filter((rec) => rec.type !== "scroll"));
+            if (run !== watchedRuns) return; // another one ran meanwhile: no telling which of them did it
+            if (result === "carousel" || (!result && scroll && carouselAround(scroll.target))) addProof(key, 2);
+            else proof.delete(key);
+          } catch (e) {}
+        }, TIMER_SETTLE_MS);
+      }
+    }
+  }
+
+  function wrapTimer(native, repeats) {
+    return function (fn, delay) {
+      if (typeof fn !== "function" || !(delay >= TIMER_MIN_MS && delay <= TIMER_MAX_MS) || mode === "allow") {
+        return ReflectApply(native, this, arguments);
+      }
+      const args = [...arguments];
+      try {
+        const where = StringRef(new Error().stack).split("\n")[2] || "";
+        const key = delay + "|" + where + "|" + StringRef(call(nFnToString, fn)).slice(0, 300);
+        if (DateNow() - resumedAt < 1000) freed.add(key);
+        args[0] = function () {
+          if (mode !== "block" || freed.has(key)) return ReflectApply(fn, this, arguments);
+          if (proof.get(key) >= TIMER_PROOF) return undefined;
+          if (proof.get(key) === -Infinity) return ReflectApply(fn, this, arguments);
+          return runWatched(key, repeats, fn, this, arguments);
+        };
+      } catch (e) {
+        args[0] = fn;
+      }
+      return ReflectApply(native, this, args);
+    };
   }
 
   function onIsolatedHello(e) {
@@ -1689,6 +1815,10 @@
   // Boot
   // ---------------------------------------------------------------------------------------------
   governRealm(W);
+  try {
+    replaceMethod(W, "setInterval", mask(wrapTimer(setIntervalN, true), setIntervalN, "setInterval"));
+    replaceMethod(W, "setTimeout", mask(wrapTimer(setTimeoutN, false), setTimeoutN, "setTimeout"));
+  } catch (e) {}
 
   // Handshake with the isolated-world script (works regardless of which script was injected first).
   call(addEL, document, "wsa-iso-hello", onIsolatedHello, true);

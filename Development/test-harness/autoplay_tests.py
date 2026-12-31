@@ -176,6 +176,9 @@ TESTS = [
     ("carousel: wordy labels, look-alikes, restarts, late scripts, silent toggles, web components", "/t-carousel3.html", [("wait", 7.0)],
      lambda r: not any(r["playing"].values()) and r["clicks"]["wordy"] == r["clicks"]["twin1"] == r["clicks"]["twin2"] == r["clicks"]["silent"] == r["clicks"]["icon"] == r["clicks"]["hydrating"] == 1
      and r["clicks"]["again"] == 2 and r["clicks"]["premature"] == 3 and "notone" not in r["clicks"] and r["comp"] is False and r["player"] is True and r["off"] == "false"),
+    ("carousels moved by the site's own timers stop; other timers run on", "/t-carousel4.html", [("wait", 10.0)],
+     lambda r: r["direct"] == 1 and r["late"] == 3 and r["chain"] == 2 and r["strip"] == 3 and min(r["mixed"], r["clock"], r["poll"]) >= 6
+     and r["once"] == 1 and r["args"] == "xy" and "cleared" not in r and r["native"]),
     ("natives look native", "/t-tostring.html", [],
      lambda r: "[native code]" in r["play"] and "[native code]" in r["fts"] and "[native code]" in r["setter"] and "[native code]" in r["sa"] and r["name"] == "play"),
 ]
@@ -188,6 +191,8 @@ WL_TESTS = [
     ("WL: about:blank + document.open frames play", "/t-blank.html", [], lambda r: playing(r["v"]) and playing(r["iv"]) and playing(r["v3"])),
     ("WL: carousel keeps rotating", "/t-carousel.html", [("wait", 1.0)], lambda r: r["playing"] is True),
     ("WL: carousels with odd controls keep rotating", "/t-carousel3.html", [("wait", 3.0)], lambda r: all(r["playing"].values()) and r["comp"] is True),
+    ("WL: animations are left alone", "/t-animations.html", [("wait", 2.0)], lambda r: set(r.values()) == {1}),
+    ("WL: timer carousels keep rotating", "/t-carousel4.html", [("wait", 7.0)], lambda r: min(r["direct"], r["late"], r["chain"], r["strip"]) >= 4),
     ("WL: library carousel keeps rotating", "/t-carousel2.html", [("wait", 1.5)], lambda r: r["togPlaying"] is True and r["libRunning"] is True),
     ("WL: same-origin real-URL iframe plays", "/t-sameorigin.html", [("wait", 1.0)], lambda r: playing(r["v"])),
 ]
@@ -216,6 +221,30 @@ def special_tests(s, sw):
     ok = quiet == [] and over == ["play"] and away == ["none"]
     out.append((ok, "moving the mouse wakes the worker only over media", [quiet, over, away]))
     print(("PASS " if ok else "FAIL ") + "moving the mouse wakes the worker only over media " + repr([quiet, over, away]), flush=True)
+    pg.close()
+
+    # Endless animations stand still while out of view, and are where they should be when scrolled to.
+    pg = Page(s, A + "/t-animations.html")
+    time.sleep(3)
+    r1 = pg.eval("check()")
+    pg.eval("far.scrollIntoView(), 0")
+    time.sleep(0.6)
+    r2, drift = pg.eval("check()"), pg.eval("Math.abs(a('far').currentTime - (document.timeline.currentTime - a('far').startTime))")
+    late = pg.eval("a('far').currentTime")
+    ok = r1 == {"near": 1, "flying": 1, "far": 0, "farlong": 0, "farshort": 1, "farflying": 0} and r2["far"] == r2["farlong"] == r2["farflying"] == 1 and r2["near"] == 0 and r2["flying"] == 1 and drift < 1 and late > 3000
+    out.append((ok, "endless animations stop out of view and carry on in step", [r1, r2, drift, late]))
+    print(("PASS " if ok else "FAIL ") + "endless animations stop out of view and carry on in step" + ("" if ok else " " + repr([r1, r2, drift, late])), flush=True)
+    pg.close()
+
+    # A timer carousel that the visitor starts keeps going.
+    pg = Page(s, A + "/t-carousel4.html")
+    time.sleep(1)
+    x, y = pg.eval("(() => { const r = play.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()")
+    pg.click(x, y)
+    time.sleep(8)
+    r = pg.eval("n.resumed")
+    out.append((r >= 4, "a timer carousel started by the visitor keeps going", r))
+    print(("PASS " if r >= 4 else "FAIL ") + f"a timer carousel started by the visitor keeps going ({r})", flush=True)
     pg.close()
 
     # A paused carousel that the visitor scrolls sideways stays as it is: that's not the carousel moving by itself.

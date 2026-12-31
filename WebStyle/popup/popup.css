@@ -174,19 +174,14 @@ h1 {
 
 /* ------------------------------ The list ------------------------------ */
 
-/* The shape the cards scroll in, and are clipped by. */
-.well {
+/* Fills everything below the header, edge to edge: the popover itself clips the cards. */
+.scroller {
   flex: 1;
   min-height: 0;
-  border: 1px solid var(--border);
-  border-radius: 14px;
+  margin: 0 -16px -16px;
+  padding: 8px 25px; /* top and bottom also in popup.js */
+  border-top: 1px solid var(--border);
   background: var(--well);
-  overflow: hidden;
-}
-
-.scroller {
-  height: 100%;
-  padding: 8px; /* also in popup.js */
   overflow-y: auto;
   overscroll-behavior: contain;
   overflow-anchor: none; /* popup.js decides where the list is while cards change size */
@@ -319,18 +314,30 @@ h1 {
   padding: 0 var(--inset);
 }
 
-.dates,
-.remove {
+.about,
+.settings {
   border-top: 1px solid var(--border); /* the dividers */
+}
+
+.about {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 0;
 }
 
 .dates {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding: 9px 0 6px;
   font-size: 12px;
   color: var(--text-2);
+  white-space: nowrap;
+}
+
+.settings {
+  padding: 5px 0;
 }
 
 .setting {
@@ -344,13 +351,9 @@ h1 {
   font-weight: 500;
 }
 
-.settings:not(:has(+ .refresh)) {
-  padding-bottom: 7px;
-}
-
 .refresh {
-  height: 42px;
-  padding: 6px 0 8px;
+  height: 39px;
+  padding: 1px 0 10px;
 }
 
 .refresh .btn {
@@ -361,10 +364,6 @@ h1 {
 .refresh .btn.off {
   opacity: 0;
   visibility: hidden;
-}
-
-.remove {
-  padding: 10px 0;
 }
 
 /* ------------------------------ Buttons ------------------------------ */
@@ -415,6 +414,12 @@ h1 {
   border: none;
   border-radius: 7px;
   color: #fff;
+}
+
+.btn.danger {
+  flex: none;
+  width: auto;
+  padding: 0 12px;
 }
 
 .btn.accent {

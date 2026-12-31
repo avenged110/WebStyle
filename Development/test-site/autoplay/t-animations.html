@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- t-animations.html
+     Copyright © 2026 avenged110.
+     SPDX-License-Identifier: GPL-3.0-only -->
+<style>
+@keyframes pulse { 50% { opacity: 0.3 } }
+@keyframes fly { from { transform: translateX(-2000px) } to { transform: translateX(3000px) } }
+div { width: 60px; height: 30px; background: #888 }
+.pulse { animation: pulse 2s infinite } .long { animation: pulse 1s 20 } .short { animation: pulse 3s 2 } .fly { animation: fly 30s infinite linear }
+</style>
+<div id=near class=pulse></div><div id=flying class=fly></div>
+<p style="height:4000px">Long page</p>
+<div id=far class=pulse></div><div id=farlong class=long></div><div id=farshort class=short></div><section style="overflow:hidden"><div id=farflying class=fly></div></section>
+<script>
+const a = (id) => document.getElementById(id).getAnimations()[0];
+const reference = document.createElement('div'); reference.className = 'pulse'; far.after(reference); // same start as #far
+window.check = () => Object.fromEntries(['near', 'flying', 'far', 'farlong', 'farshort', 'farflying'].map((id) => [id, a(id) ? a(id).playbackRate : null]));
+</script>

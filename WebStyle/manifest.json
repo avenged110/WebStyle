@@ -35,7 +35,7 @@
     },
     {
       "matches": ["http://*/*", "https://*/*"],
-      "js": ["shared/sites.js", "shared/settings.js", "content/config.js", "content/autoplay.js", "content/popups.js"],
+      "js": ["shared/sites.js", "shared/settings.js", "content/config.js", "content/autoplay.js", "content/animations.js", "content/popups.js"],
       "run_at": "document_start",
       "all_frames": true,
       "match_about_blank": true,

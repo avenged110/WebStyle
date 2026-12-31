@@ -362,11 +362,9 @@
 
   function collapse(domain) {
     const card = cards.get(domain);
-    const hadFocus = card.contains(document.activeElement);
     expanded.delete(domain);
     resize(domain, ROW, false);
     fillCard(card, domain);
-    if (hadFocus) card.querySelector(".row").focus({ preventScroll: true, focusVisible: false });
   }
 
   /** The up arrow key collapses the card that's in use, or else the last one opened that's on screen. */
@@ -381,13 +379,18 @@
     return !!domain;
   }
 
+  /** After a key press, Chromium draws a focus ring around whatever has the focus. (Tab carries on from the same place.) */
+  const dropFocus = () => document.activeElement && document.activeElement.blur();
+
   document.addEventListener("keydown", (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     if (document.body.classList.contains("settings-open")) {
       if (e.key !== "ArrowLeft" && e.key !== "Escape") return;
       showSettings(false);
+      dropFocus();
       e.preventDefault();
     } else if (e.key === "ArrowUp" && collapseOne()) {
+      dropFocus();
       e.preventDefault();
     }
   });

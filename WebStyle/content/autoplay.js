@@ -353,7 +353,8 @@
   //    with a public "stop autoplay" call (Swiper, Slick, Flickity), the page-world engine makes that
   //    call. The visitor can still change slides by hand.
   // Anything that doesn't clearly look like a carousel is left alone: when in doubt, this does nothing.
-  // Scripted timers, CSS animations and unknown libraries are never touched, so a site can't break.
+  // 4. Whatever still moves by a slow timer of the site's own is stopped by the page-world engine, which can tell
+  //    exactly what each timer changes.
   const CAROUSEL_SCAN_MIN_MS = 1000; // between scans while the page is new...
   const CAROUSEL_SCAN_SLOW_MS = 3000; // ...and once it has been open a while
   const CAROUSEL_SLOW_AFTER_MS = 20000;
@@ -387,7 +388,7 @@
   const presses = new Map(); // carousel description -> times pressed, so as not to fight a site forever
   const actedOn = []; // carousels paused or stopped, so the two routes never act on the same one
   const gaveUp = []; // carousels whose pause button had no visible effect: the library route may stop them too
-  const stripped = new WeakSet(); // web components whose "autoplay" attribute has been dealt with
+  const stripped = new WeakMap(); // web component -> times its "autoplay" attribute was taken away
   const releasedCarousels = new WeakSet(); // the visitor pressed play/pause there themselves
   const releasedKeys = new Set(); // ...also by description, in case the site re-renders the carousel
   const pendingLibrary = new Map(); // request id -> carousel root, awaiting the engine's answer
@@ -693,9 +694,11 @@
   function stopComponentCarousels() {
     for (const el of document.querySelectorAll("[autoplay]")) {
       const name = el.localName;
-      if (!name.includes("-") || !CAROUSEL_WORDS.test(name) || MEDIA_WORDS.test(name) || stripped.has(el)) continue;
-      stripped.add(el); // only once: from then on it's up to the site's own controls
-      if (el.getAttribute("autoplay") !== "false") el.removeAttribute("autoplay");
+      if (!name.includes("-") || !CAROUSEL_WORDS.test(name) || MEDIA_WORDS.test(name) || el.getAttribute("autoplay") === "false") continue;
+      const times = stripped.get(el) || 0;
+      const byVisitor = times && lastInput && Date.now() - lastInput.time < 5000; // they pressed its play button
+      stripped.set(el, byVisitor ? 9 : times + 1);
+      if (!byVisitor && times < 5) el.removeAttribute("autoplay"); // (some sites put it back as they start up)
     }
   }
 
@@ -737,6 +740,7 @@
         if (c) {
           releasedCarousels.add(c);
           releasedKeys.add(carouselKey(c));
+          if (controlKind(n) === "play") sendMain({ type: "carouselResumed" }); // the timer it's about to set is wanted
         }
         break;
       }
@@ -760,7 +764,7 @@
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["aria-label", "title", "hidden"],
+      attributeFilter: ["aria-label", "title", "hidden", "autoplay"],
     });
   } catch (e) {}
 

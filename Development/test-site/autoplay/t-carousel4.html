@@ -1,0 +1,29 @@
+<!doctype html>
+<!-- t-carousel4.html
+     Copyright © 2026 avenged110.
+     SPDX-License-Identifier: GPL-3.0-only -->
+<body>
+<!-- Moved by the site's own timers, with no pause button (like lenovo.com and hp.com) -->
+<div class="hero-carousel"><div id=direct>track</div></div>
+<div class="card-slider"><i id=c1 class=active>a</i><i id=c2>b</i></div>
+<div class="promo-carousel"><div id=chain>track</div></div>
+<div class="scroll-carousel" id=strip style="width:200px;overflow:hidden"><div style="width:4000px">wide</div></div>
+<!-- Must keep running -->
+<div class="news-carousel"><div id=mixed>track</div></div><p id=score>0</p>
+<p id=clock>0</p><div id=poll></div>
+<div class="own-carousel"><div id=resumed>track</div><button type=button id=play aria-label="Play">play</button></div>
+<script>
+const n = { direct: 0, late: 0, chain: 0, strip: 0, mixed: 0, clock: 0, poll: 0, once: 0, resumed: 0, args: '' };
+const move = (e, k) => (e.style.transform = `translateX(-${++n[k] * 10}px)`);
+setInterval(() => move(direct, 'direct'), 1500);
+setTimeout(() => setInterval(() => setTimeout(() => { n.late++; c1.classList.toggle('active'); c2.classList.toggle('active'); }, 10), 1500), 300); // like a framework
+(function next() { setTimeout(() => { move(chain, 'chain'); next(); }, 1500); })();
+setTimeout(() => setInterval(() => { n.strip++; strip.scrollLeft += 200; }, 1500), 600);
+setInterval(() => { move(mixed, 'mixed'); score.textContent = n.mixed; }, 1500);
+setInterval(() => (clock.textContent = ++n.clock), 1500);
+setTimeout(() => setInterval(() => n.poll++, 1500), 15); // runs just after the carousels
+setTimeout((a, b) => { n.once++; n.args = a + b; }, 1600, 'x', 'y');
+play.onclick = () => { play.setAttribute('aria-label', 'Pause'); setInterval(() => move(resumed, 'resumed'), 1500); };
+const id = setInterval(() => (n.cleared = 1), 1500); clearInterval(id);
+window.check = () => ({ ...n, native: /native code/.test(setInterval) && setTimeout.name === 'setTimeout' });
+</script></body>
