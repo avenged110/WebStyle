@@ -8,8 +8,9 @@
  * a popup that's gone (including one hidden by another blocker). Three questions decide about each popup:
  *
  *   1. Did the visitor open it? A popup that follows a click on a button or link is left alone.
- *   2. Is there anything important in it? Sign-in, verification codes, CAPTCHAs, payment, cart, age, cookie,
- *      region and subscription prompts are left alone, whatever else they say.
+ *   2. Is there anything important in it? Sign-in, verification codes, CAPTCHAs, payment, cart, age, region and
+ *      subscription prompts are left alone, whatever else they say. So are cookie notices that hold the page back;
+ *      ones that are merely in the way are hidden, without answering them.
  *   3. Is it marketing? Judged by its wording, an email field, and known popup vendors. A popup that isn't
  *      clearly marketing is closed only if it's a small, simple dialog with a close button that showed up right
  *      after the page loaded, before the visitor did anything, or just as the mouse was leaving the window.
@@ -80,10 +81,6 @@
     // Age gates
     /\bare you (at least |over |of legal |above )?(\d\d|age|legal)\b|\bage (verification|check|gate|restricted)\b|\b(verify|confirm|enter) your (age|date of birth|birth ?da(y|te))\b/,
     /\bdate of birth\b|\blegal (drinking|smoking|purchase) age\b|\b(i am|i'?m|must be|you are|under|over) (at least |over |under )?(18|19|21)\b(?! ?%)/,
-    // Cookies and privacy choices (not the fine print every signup form has)
-    /\b(use|uses|using) (of )?([\w-]+ ){0,4}cookies\b|\b(accept|allow|reject|decline|manage|essential|necessary|optional) (all |only |non-essential )?cookies\b/,
-    /^.{0,40}\bcookies?\b/,
-    /\bcookie (settings|preferences|consent|notice|choices)\b|\b(privacy|consent|tracking) (choices|preferences|settings)\b|\bdo not sell\b|\bmanage (consent|preferences|options)\b/,
     /\b(shipping|delivery) address\b/,
     // Shopping and payment
     /\b(your|my|shopping|view|added to( your)?) (cart|bag|basket)\b|(?<!\bat )\bcheckout\b|\bsub-?total\b|\border (summary|total|number|status)\b|\badd to (cart|bag|basket)\b|\bcard number\b|\bbilling\b/,
@@ -94,6 +91,16 @@
     /\b(terms( of (service|use))?|privacy policy|policies) (have|has|are|is|was|were) (changed|updated|changing|being updated)\b|\bwe'?(ve| have) updated our (terms|privacy)\b/,
     /\b(product )?recall\b|\b(scheduled |under )?maintenance\b|\boutage\b|\bemergency\b|\bservice (alert|disruption|interruption)\b|\bbrowser (is )?(not supported|out ?dated|no longer)\b/,
   ];
+
+  /** The same for cookies and privacy choices (not the fine print every signup form has), unless it's a harmless notice. */
+  const COOKIES = [
+    /\b(use|uses|using) (of )?([\w-]+ ){0,4}cookies\b|\b(accept|allow|reject|decline|manage|essential|necessary|optional) (all |only |non-essential )?cookies\b/,
+    /^.{0,40}\bcookies?\b/,
+    /\bcookie (settings|preferences|consent|notice|choices)\b|\b(privacy|consent|tracking) (choices|preferences|settings)\b|\bdo not sell\b|\bmanage (consent|preferences|options)\b/,
+  ];
+  /** Wording that leaves no doubt it's a cookie notice, rather than something about baking. */
+  const COOKIE_NOTICE =
+    /\b(we|site|website|page|store|shop|partners|service|app)\b.{0,80}\b(uses?|using|stores?|sets?|collects?|employs?|places?)\b.{0,80}\bcookies?\b|\bcookies?\b.{0,60}\b(help us|allow us|enable us|are (used|necessary|required)|to (ensure|improve|enhance|give|provide|personali[sz]e|analy[sz]e|offer|make))\b|\b(accept|allow|reject|decline|deny|manage|essential|necessary|optional|use of|usage of) (all |only |non-essential |our |the )?cookies\b|\bcookies?[- ](policy|settings|preferences|consent|notice|choices|statement|declaration|disclosure|disclaimer)\b/;
 
   /** The same for region, language and store prompts, but only without a contact form: signup forms have country pickers too. */
   const REGION = [
@@ -308,7 +315,14 @@
   function important(facts) {
     if (CAPTCHA_NAME.test(facts.names) && score(facts) < 5) return true;
     if (!facts.email && !facts.phone && REGION.some((re) => re.test(facts.text))) return true;
-    return facts.secret || PROTECTED_NAME.test(facts.names) || IMPORTANT.some((re) => re.test(facts.text));
+    return facts.secret || PROTECTED_NAME.test(facts.names) || [...IMPORTANT, ...COOKIES].some((re) => re.test(facts.text));
+  }
+
+  /** A cookie notice and nothing else: no form, nothing important besides, no signup pitch. */
+  function onlyCookies(f) {
+    if (!COOKIE_NOTICE.test(f.text) || f.text.length > 1800 || f.nodes > 400 || f.links > 12) return false;
+    if (f.secret || f.email || f.phone || f.fields || f.media || f.editable) return false;
+    return !IMPORTANT.some((re) => re.test(f.text));
   }
 
   /** Reason enough to leave a popup alone that isn't clearly marketing. */
@@ -317,6 +331,7 @@
   const summarize = (facts) => ({
     points: score(facts),
     important: important(facts),
+    cookies: onlyCookies(facts),
     closable: facts.closers.length > 0,
     length: facts.text.length,
     simple: isSimple(facts) && !PRIVACY.test(facts.text),
@@ -408,7 +423,7 @@
     const label = control ? clip(labelOf(control), 80) + " " + clip(nameOf(control), 80) : clip(target.textContent || "", 80);
     const slow = SLOW_OPENERS.test(label);
     if (control && !slow && asksForNothing(control)) lastPress = { ...lastPress, target };
-    else lastPress = { time: now(), slow, target };
+    else lastPress = { time: now(), slow, target, label };
   }
 
   /** Dismissing something, giving consent, or going to another page: a popup that follows wasn't asked for. */
@@ -429,6 +444,9 @@
   /** "Wait, don't go!": it appeared just as the visitor was heading for the tabs or the address bar. */
   const onLeaving = (time) => time >= lastLeft && time - lastLeft < 2500;
 
+  /** Whether the visitor has just pressed something like "Cookie settings". */
+  const askedForCookies = (time) => time - lastPress.time < OPENED_SLOWLY_MS && /cookie|privacy|consent|do not sell/i.test(lastPress.label || "");
+
   /** Whether something that appeared at `time` was opened by the visitor. */
   function askedFor(time) {
     const age = time - lastPress.time;
@@ -441,7 +459,7 @@
   const DIALOG = 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
   const GRID = [
     [0.5, 0.5], [0.25, 0.3], [0.75, 0.3], [0.25, 0.7], [0.75, 0.7], [0.5, 0.15], [0.5, 0.88],
-    [0.06, 0.9], [0.94, 0.9], [0.06, 0.12], [0.94, 0.12],
+    [0.06, 0.9], [0.94, 0.9], [0.06, 0.12], [0.94, 0.12], [0.5, 0.975], [0.5, 0.025],
   ];
 
   const layers = new Map(); // element → what we know about it, for as long as it stays on screen
@@ -597,6 +615,36 @@
     }
   }
 
+  /**
+   * A cookie notice that's merely in the way: the page scrolls and can be used around it. One that covers the
+   * middle or most of the page, dims it or locks it wants an answer first, so it's left alone.
+   */
+  function harmlessCookies(el, info, freeze) {
+    if (freeze || askedForCookies(info.since) || el === document.body) return false;
+    const box = el.getBoundingClientRect();
+    if (box.width < 160 || box.height < 24) return false;
+    const frames = el.localName === "iframe" ? [el] : [...el.querySelectorAll("iframe")];
+    // (Cheap checks first: every fixed part of a page passes through here once.)
+    if (!frames.length && !shadowOf(el) && !/cookie/i.test(el.textContent)) {
+      if (![...el.querySelectorAll("*")].some(shadowOf)) return false;
+    }
+    let taken = 0;
+    for (const [fx, fy] of GRID) {
+      if (!contains(el, document.elementFromPoint(innerWidth * fx, innerHeight * fy))) continue;
+      if (fx === 0.5 && fy === 0.5) return false;
+      taken++;
+    }
+    if (taken > 6) return false;
+    // Behind a dimmed cover of its own? (A see-through holder doesn't catch the pointer.)
+    const middle = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+    for (let n = middle; n && n !== document.body; n = parentOf(n)) if (layers.has(n) && covers(n)) return false;
+    const facts = read(el);
+    info.facts = facts;
+    if (onlyCookies(facts)) return true;
+    if (facts.text.length > 40) return false;
+    return facts.frames.some((frame) => share(frame) > 0.01 && (askFrame(frame) || {}).cookies);
+  }
+
   /** "close", "leave", or "wait" (it hasn't finished loading). */
   function judge(el, info, freeze) {
     if (askedFor(info.since) || (lastPress.target && contains(el, lastPress.target))) return "leave";
@@ -691,6 +739,17 @@
     return gone;
   }
 
+  /** Worth a closer look before taking it for a part of the page: it mentions cookies, or its contents aren't there yet. */
+  const mayBeCookies = (el) => /cookie|consent/i.test(`${el.id} ${el.className} ${clip(el.textContent || "", 20000)}`) || !!el.querySelector("iframe") || !!shadowOf(el) || !(el.textContent || "").trim();
+
+  /** Takes a cookie notice out of view without answering it. Its scripts stay, so nothing on the page waits for them. */
+  function hideCookies(el, info) {
+    const state = { undo() {}, text: info.facts.text, cookies: true };
+    closed.set(el, state);
+    layers.delete(el);
+    hide(el, state);
+  }
+
   function closePopup(el, info) {
     const { facts } = info;
     const state = { styles: { opacity: "0", "pointer-events": "none", transition: "none" }, undo: null, text: facts.text };
@@ -738,13 +797,20 @@
     for (const n of document.querySelectorAll("[inert]")) if (share(n) > 0.5) n.removeAttribute("inert");
     state.observer = new MutationObserver(() => {
       if (closed.get(el) !== state) return state.observer.disconnect();
+      // Some sites rewrite the whole style attribute as they show the popup.
+      if (el.style.display !== "none" && !(state.cookies ? askedForCookies(now()) : askedFor(now())) && state.rehides++ < 20) state.undo = setStyles(el, { display: "none" });
       const text = tidy(el.textContent).toLowerCase();
       // Reused after a click ("Sign in" in the same container), or for something that isn't marketing.
+      if (state.cookies) {
+        if (askedForCookies(now())) release(el, state); // opened by hand ("Cookie settings" at the bottom of the page)
+        return;
+      }
       const reused = askedFor(now()) || (Math.abs(text.length - state.hiddenLength) > 40 && !MARKETING.some((re) => re.test(text)));
       if (reused) release(el, state);
     });
+    state.rehides = 0;
     state.hiddenLength = tidy(el.textContent).length;
-    state.observer.observe(el, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "open", "aria-hidden", "hidden"] });
+    state.observer.observe(el, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "style", "open", "aria-hidden", "hidden"] });
   }
 
   function release(el, state) {
@@ -815,7 +881,7 @@
 
     let cover = null;
     for (const el of found.keys()) {
-      if (isFurniture(el) || transparent(el) || [...closed.keys()].some((c) => contains(c, el))) continue;
+      if (isFurniture(el) || (layers.has(el) && layers.get(el).fixture) || transparent(el) || [...closed.keys()].some((c) => contains(c, el))) continue;
       if (share(el) < 0.08 && !el.matches(DIALOG)) continue;
       if (emptyCover(el)) cover = el;
       else return; // something is open that may have every right to hold the page still
@@ -872,6 +938,8 @@
     look(now() - started < 60000 ? HEARTBEAT_NEW_MS : HEARTBEAT_MS);
   }
 
+  const settledOn = (info) => info.verdict === "leave" || info.verdict === "fixture";
+
   function survey(time) {
     const found = findLayers();
     const freeze = lockOf();
@@ -892,13 +960,14 @@
       let info = layers.get(el);
       if (!info) {
         // Fixed parts of the page itself: there from the start, on a page that scrolls, and not a dialog.
-        if (first && !freeze && !el.matches(DIALOG) && !covers(el)) {
+        const fixture = first && !freeze && !el.matches(DIALOG) && !covers(el);
+        if (fixture && !mayBeCookies(el)) {
           furniture.set(el, share(el));
           continue;
         }
-        layers.set(el, (info = { since: time, verdict: "", size: "", looks: 0, facts: null, backdrop: false, missing: 0, calm }));
+        layers.set(el, (info = { since: time, verdict: "", size: "", looks: 0, facts: null, backdrop: false, missing: 0, calm, fixture }));
         if (covers(el) || el.matches(DIALOG)) lastModalAt = time;
-      } else if (info.verdict === "leave" && time - info.since > 3000 && !freeze && !el.matches(DIALOG) && !covers(el) && tallerThanWindow()) {
+      } else if (settledOn(info) && time - info.since > 3000 && !freeze && !el.matches(DIALOG) && !covers(el) && tallerThanWindow()) {
         furniture.set(el, share(el)); // the same, on a page that built itself after loading
         continue;
       }
@@ -911,9 +980,17 @@
       info.backdrop = covered;
       const size = `${(el.textContent || "").length} ${el.getElementsByTagName("*").length} ${Math.round(share(el) * 20)}`;
       const waitingOnFrame = info.facts && info.facts.frames.some((f) => share(f) > 0.03);
-      if (info.verdict === "leave" && size === info.size && !waitingOnFrame) continue;
+      if (settledOn(info) && size === info.size && !waitingOnFrame) continue;
       if (info.looks++ > 25) continue;
       info.size = size;
+      if (harmlessCookies(el, info, !!freeze)) {
+        hideCookies(el, info);
+        continue;
+      }
+      if (info.fixture) {
+        info.verdict = "fixture";
+        continue;
+      }
       info.verdict = judge(el, info, !!freeze);
       if (info.verdict === "wait") look(300);
       if (info.verdict === "close") closePopup(el, info);
