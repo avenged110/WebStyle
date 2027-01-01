@@ -34,8 +34,11 @@
             <span>Back</span>
           </button>
 
-          <h2>Sites</h2>
-          <dl class="stats" id="stats"></dl>
+          <h2 id="sort-title">Sort Order</h2>
+          <div class="segmented" id="sort" role="group" aria-labelledby="sort-title">
+            <button type="button" data-sort="recent">Recently Added</button>
+            <button type="button" data-sort="alphabetical">Alphabetically</button>
+          </div>
 
           <h2>Backup</h2>
           <div class="backup">
@@ -49,6 +52,9 @@
             </button>
           </div>
           <p class="status" id="status" aria-live="polite"></p>
+
+          <h2>Sites</h2>
+          <dl class="stats" id="stats"></dl>
 
           <p class="version" id="version"></p>
         </section>

@@ -983,7 +983,8 @@
       if (settledOn(info) && size === info.size && !waitingOnFrame) continue;
       if (info.looks++ > 25) continue;
       info.size = size;
-      if (harmlessCookies(el, info, !!freeze)) {
+      // (A page that fits the window isn't locked: it scrolls inside itself.)
+      if (harmlessCookies(el, info, !!freeze && tallerThanWindow())) {
         hideCookies(el, info);
         continue;
       }

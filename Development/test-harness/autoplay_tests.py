@@ -179,6 +179,8 @@ TESTS = [
     ("carousels moved by the site's own timers stop; other timers run on", "/t-carousel4.html", [("wait", 10.0)],
      lambda r: r["direct"] == 1 and r["late"] == 3 and r["chain"] == 2 and r["strip"] == 3 and min(r["mixed"], r["clock"], r["poll"]) >= 6
      and r["once"] == 1 and r["args"] == "xy" and "cleared" not in r and r["native"]),
+    ("self-dismissing notices, shared timer helpers, and visible animations are left alone", "/t-audit3.html", [("wait", 9.0)],
+     lambda r: r["dismissed"] == r["shown"] == 5 and r["slides"] == 1 and r["polls"] >= 4 and r["incontents"] == r["stop"] == r["fixed"] == 1),
     ("natives look native", "/t-tostring.html", [],
      lambda r: "[native code]" in r["play"] and "[native code]" in r["fts"] and "[native code]" in r["setter"] and "[native code]" in r["sa"] and r["name"] == "play"),
 ]

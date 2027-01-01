@@ -45,28 +45,43 @@
 
   const ended = (a) => a.playState === "idle" || a.playState === "finished";
 
+  const inView = new WeakMap(); // element → whether it's in view
+
   function onVisibility(entries) {
-    for (const { target, isIntersecting } of entries) {
+    for (const { target, isIntersecting } of entries) inView.set(target, isIntersecting);
+    for (const { target } of entries) {
       const animations = watched.get(target);
       if (!animations) continue;
       for (const a of animations) {
         if (ended(a)) animations.delete(a), stopped.delete(a);
-        else isIntersecting ? carryOn(a) : stop(a);
+        else if (placesOf.get(a).some((el) => inView.get(el) !== false)) carryOn(a);
+        else stop(a);
       }
       if (!animations.size) observer.unobserve(target), watched.delete(target);
     }
   }
 
-  /** What has to be in view for the animation to be seen, or null to leave the animation alone. */
-  function stageOf(a) {
+  const placesOf = new WeakMap(); // animation → the elements that placesFor() named
+
+  /** Something with a box of its own that stands for `el`: an element that has none is never "in view". */
+  function boxOf(el) {
+    while (el instanceof SVGElement && el.ownerSVGElement) el = el.ownerSVGElement;
+    while (el && getComputedStyle(el).display === "contents") el = el.parentElement;
+    return el;
+  }
+
+  /** The elements that all have to be out of view for the animation to go unseen, or null to leave it alone. */
+  function placesFor(a) {
     const effect = a.effect;
     if (!effect || !effect.target || a.timeline !== document.timeline || a.playState !== "running") return null;
     const css = a instanceof CSSAnimation;
     const { iterations, endTime } = effect.getComputedTiming();
     if (iterations !== Infinity && !(css && endTime >= LONG_MS)) return null;
-    // One that moves about may only be out of view for now: what counts is the box it moves in.
+    const places = [boxOf(effect.target)];
+    // One that moves about may only be out of view for now: the box it moves in counts too.
     const moves = effect.getKeyframes().some((k) => MOVES.some((p) => p in k));
-    return moves ? effect.target.parentElement : effect.target;
+    if (moves && places[0]) places.push(boxOf(places[0].parentElement));
+    return places.every(Boolean) ? places : null;
   }
 
   function scan() {
@@ -82,15 +97,18 @@
     for (const a of document.getAnimations()) {
       if (known.has(a)) continue;
       known.add(a);
-      const stage = stageOf(a);
-      if (!stage) continue;
-      if (watched.has(stage)) {
-        watched.get(stage).add(a);
-        observer.unobserve(stage); // observing again reports where it is now
-      } else {
-        watched.set(stage, new Set([a]));
+      const places = placesFor(a);
+      if (!places) continue;
+      placesOf.set(a, places);
+      for (const el of places) {
+        if (watched.has(el)) {
+          watched.get(el).add(a);
+          observer.unobserve(el); // observing again reports where it is now
+        } else {
+          watched.set(el, new Set([a]));
+        }
+        observer.observe(el);
       }
-      observer.observe(stage);
     }
   }
 

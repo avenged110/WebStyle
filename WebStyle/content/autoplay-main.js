@@ -354,8 +354,10 @@
   const TIMER_PROOF = 6;
   const CAROUSEL_NAME = /carousel|slide|swiper|splide|slick|glide|flickity|embla|keen|owl-|rotat|banner|marquee|cycle/i;
   const STATE_ATTRIBUTES = { class: 1, "aria-hidden": 1, "aria-current": 1, "aria-selected": 1, inert: 1, tabindex: 1 };
-  const proof = new Map(); // timer (where it's set, its code and delay) -> evidence so far
-  const freed = new Set(); // timers started by the visitor pressing a carousel's play button
+  // The evidence belongs to one timer, and to those that it sets again as it runs (a chain). Others made by the same
+  // code are on their own: the same helper may also run a poll, and the same notice may be shown more than once.
+  const TIMER_CHAIN_MS = 100;
+  const lastRuns = new Map(); // timer (where it's set, its code and delay) -> { chain, time } of its last run
   let resumedAt = 0;
   let watchedRuns = 0;
 
@@ -389,15 +391,19 @@
         items.add(node);
       }
     }
+    lastMoved = carousel;
     return moved || items.size > 1 ? "carousel" : "other";
   }
+  let lastMoved = null; // the carousel readChanges() saw move
 
-  function addProof(key, amount) {
-    proof.set(key, (proof.get(key) || 0) + amount);
+  function addProof(chain, amount, carousel) {
+    if (chain.carousel !== carousel) chain.proof = 0; // not the same one as before
+    chain.carousel = carousel;
+    chain.proof += amount;
   }
 
   /** Runs a slow timer's callback and notes what it changed. */
-  function runWatched(key, repeats, fn, self, args) {
+  function runWatched(chain, repeats, fn, self, args) {
     if (lastInput && DateNow() - lastInput.time < 2000) return ReflectApply(fn, self, args); // the visitor may be behind it
     const run = ++watchedRuns;
     let settled = false;
@@ -414,8 +420,8 @@
         if (direct) {
           settled = true;
           mo.disconnect();
-          if (direct === "carousel") addProof(key, repeats ? 6 : 3);
-          else proof.set(key, -Infinity);
+          if (direct === "carousel") addProof(chain, repeats ? 6 : 3, lastMoved);
+          else chain.proof = -Infinity;
         }
       } catch (e) {}
       if (!settled) {
@@ -432,8 +438,9 @@
             const scroll = later.find((rec) => rec.type === "scroll");
             const result = readChanges(later.filter((rec) => rec.type !== "scroll"));
             if (run !== watchedRuns) return; // another one ran meanwhile: no telling which of them did it
-            if (result === "carousel" || (!result && scroll && carouselAround(scroll.target))) addProof(key, 2);
-            else proof.delete(key);
+            const slid = !result && scroll ? carouselAround(scroll.target) : null;
+            if (result === "carousel" || slid) addProof(chain, 2, slid || lastMoved);
+            else chain.proof = 0;
           } catch (e) {}
         }, TIMER_SETTLE_MS);
       }
@@ -449,12 +456,16 @@
       try {
         const where = StringRef(new Error().stack).split("\n")[2] || "";
         const key = delay + "|" + where + "|" + StringRef(call(nFnToString, fn)).slice(0, 300);
-        if (DateNow() - resumedAt < 1000) freed.add(key);
+        const now = DateNow();
+        const last = lastRuns.get(key);
+        const chain = last && now - last.time < TIMER_CHAIN_MS ? last.chain : { proof: 0, freed: false, carousel: null };
+        if (now - resumedAt < 1000) chain.freed = true; // the visitor pressed the carousel's play button
         args[0] = function () {
-          if (mode !== "block" || freed.has(key)) return ReflectApply(fn, this, arguments);
-          if (proof.get(key) >= TIMER_PROOF) return undefined;
-          if (proof.get(key) === -Infinity) return ReflectApply(fn, this, arguments);
-          return runWatched(key, repeats, fn, this, arguments);
+          if (mode !== "block" || chain.freed) return ReflectApply(fn, this, arguments);
+          if (chain.proof >= TIMER_PROOF) return undefined;
+          lastRuns.set(key, { chain, time: DateNow() });
+          if (chain.proof === -Infinity) return ReflectApply(fn, this, arguments);
+          return runWatched(chain, repeats, fn, this, arguments);
         };
       } catch (e) {
         args[0] = fn;

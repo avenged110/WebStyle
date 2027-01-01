@@ -1,0 +1,33 @@
+<!doctype html>
+<!-- t-audit3.html
+     Copyright © 2026 avenged110.
+     SPDX-License-Identifier: GPL-3.0-only -->
+<style>
+@keyframes spin { to { transform: rotate(360deg) } }
+@keyframes tint { 50% { stop-color: red } }
+@keyframes pulse { 50% { opacity: 0.3 } }
+.spin { animation: spin 2s infinite linear; width: 40px; height: 40px; background: #888 }
+</style>
+<!-- Notices that put themselves away after a while, and say "slide" or "banner" -->
+<div id=toasts></div>
+<!-- A carousel and a poll that share one timer helper -->
+<div class="hero-carousel"><div id=track>track</div></div>
+<!-- Animations in view whose parent, or own box, isn't -->
+<div style="display:contents"><div id=incontents class=spin></div></div>
+<svg width=100 height=40><defs><linearGradient id=g><stop id=stop offset=0 style="stop-color:blue;animation:tint 2s infinite"/></linearGradient></defs><rect width=100 height=40 fill="url(#g)"/></svg>
+<p style="height:4000px">Long page</p>
+<div><div id=fixed class=spin style="position:fixed;right:10px;top:10px"></div></div>
+<div id=hiddenone class=spin></div>
+<script>
+const n = { shown: 0, dismissed: 0, slides: 0, polls: 0 };
+function toast() {
+  const t = document.createElement('div'); t.className = 'toast slide-in'; t.textContent = 'Saved'; toasts.append(t); n.shown++;
+  setTimeout(() => { t.style.transform = 'translateX(400px)'; n.dismissed++; }, 1500);
+}
+for (let i = 0; i < 5; i++) setTimeout(toast, i * 1000);
+const every = (fn, ms) => { const ref = { current: fn }; return setInterval(() => ref.current(), ms); };
+every(() => { n.slides++; track.style.transform = `translateX(-${n.slides * 10}px)`; }, 1600);
+setTimeout(() => every(() => n.polls++, 1600), 700);
+const rate = (e) => { const a = e.getAnimations()[0]; return a ? a.playbackRate : null; };
+window.check = () => ({ ...n, incontents: rate(incontents), stop: rate(document.getElementById('stop')), fixed: rate(fixed), hiddenone: rate(hiddenone) });
+</script>

@@ -4,7 +4,7 @@
 /*
  * WebStyle — popover.
  *
- * The main page is one list of cards: the current site's first, then every other site, newest first. Clicking a
+ * The main page is one list of cards: the current site's first, then every other site, newest first or by name. Clicking a
  * card's row expands the card in place. The gear button slides over to the settings page.
  *
  * Only the cards that are on screen (plus a few) are ever in the document, so the list opens and scrolls the same
@@ -40,11 +40,12 @@
   let tab = null;
   let here = ""; // the current tab's domain, or "" where WebStyle can't run
   let sites = new Map(); // domain → saved record
+  let sortOrder = "recent"; // or "alphabetical"
   let temps = new Map(); // domain → "until restart" record
 
   const el = {
     scroller: $("scroller"), list: $("list"), empty: $("empty"), mainPage: $("main-page"), settingsPage: $("settings-page"),
-    btnSettings: $("btn-settings"), btnBack: $("btn-back"), stats: $("stats"), status: $("status"), version: $("version"),
+    btnSettings: $("btn-settings"), btnBack: $("btn-back"), stats: $("stats"), sort: $("sort"), status: $("status"), version: $("version"),
     btnExport: $("btn-export"), btnImport: $("btn-import"),
   };
 
@@ -231,8 +232,10 @@
   function arrange() {
     const all = allDomains();
     all.delete(here);
+    const byName = (a, b) => (a < b ? -1 : 1);
     const when = new Map([...all].map((d) => [d, added(d)]));
-    order = [here, ...[...all].sort((a, b) => when.get(b) - when.get(a) || (a < b ? -1 : 1))];
+    const newestFirst = (a, b) => when.get(b) - when.get(a) || byName(a, b);
+    order = [here, ...[...all].sort(sortOrder === "alphabetical" ? byName : newestFirst)];
     for (const [domain, size] of sized) {
       size.index = order.indexOf(domain);
       if (size.index < 0) sized.delete(domain), expanded.delete(domain);
@@ -509,6 +512,7 @@
   }
 
   function renderSettings() {
+    for (const button of el.sort.children) button.setAttribute("aria-pressed", button.dataset.sort === sortOrder);
     const all = [...allDomains()];
     const own = (domain, id) => (temps.has(domain) && temps.get(domain)[id] ? "allow" : (sites.get(domain) || {})[id]);
     const count = (id, value) => all.reduce((n, d) => n + (own(d, id) === value), 0);
@@ -541,6 +545,16 @@
   el.btnSettings.addEventListener("click", () => {
     say("");
     showSettings(true);
+  });
+  el.sort.addEventListener("click", (e) => {
+    const { sort } = e.target.dataset;
+    if (!sort || sort === sortOrder) return;
+    sortOrder = sort;
+    chrome.storage.local.set({ sortOrder });
+    renderSettings();
+    arrange();
+    el.scroller.scrollTop = 0;
+    render();
   });
   el.btnBack.addEventListener("click", () => showSettings(false));
 
@@ -576,9 +590,9 @@
 
   async function refreshOwnIcon() {
     if (!here) return;
-    const domain = here;
+    const [domain, { href }] = [here, pageUrl()];
     await ICONS.load([domain]);
-    if (await ICONS.refresh(domain, listed(domain), pageUrl().href)) paintIcon(domain);
+    if (await ICONS.refresh(domain, listed(domain), href)) paintIcon(domain);
   }
 
   chrome.tabs.onUpdated.addListener((tabId, info, updated) => {
@@ -610,6 +624,7 @@
     here = hostOf(pageUrl());
     sites = S.toMap(saved);
     temps = S.toMap(session, S.TEMP);
+    if (saved.sortOrder === "alphabetical") sortOrder = saved.sortOrder;
     el.version.textContent = `Version ${chrome.runtime.getManifest().version}`;
     if (session.notice) {
       // Back from the import window.
